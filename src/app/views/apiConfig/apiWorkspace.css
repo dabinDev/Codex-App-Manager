@@ -160,12 +160,15 @@
   color: var(--accent-ink);
 }
 @container api-config (max-width: 540px) {
+  .api-config-view .api-config-tabs { gap: 10px; flex-wrap: wrap; }
+  .api-config-view .api-config-tabs button { font-size: var(--fs-sm); }
   .api-config-view .api-config-connection .btn { padding: 6px; width: 34px; }
   .api-config-connection .btn span { display: none; }
   .config-key-search { flex-basis: 100%; max-width: none; }
   .config-key-filter select.input { flex: 1 1 110px; }
   .api-config-view .api-key-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .api-config-view .api-key-actions .btn { padding: 6px 4px; }
+  .api-config-view .api-key-actions .btn:only-child { grid-column: 1 / -1; }
   .api-config-view .api-key-tags { flex-direction: column; }
 }
 @container api-config (min-width: 540px) {
@@ -235,10 +238,20 @@
 .api-config-view .api-model-row + .api-model-row { border-top: 1px solid var(--line); }
 .api-config-view .api-model-row:has(:checked) { background: var(--accent-tint); }
 .api-config-view .api-model-row:hover { background: var(--surface-2); }
+.api-config-view .api-model-row[role="listitem"] { padding: 9px 12px; }
 .api-config-view .api-model-row label { padding: 9px 12px; cursor: pointer; }
 .api-config-view .api-model-row input { margin: 0; }
 .api-config-view .api-model-row code { font-size: var(--fs-sm); }
 .api-config-view .api-model-row span { margin-inline-start: auto; color: var(--accent-deep); font-size: var(--fs-label); }
 .api-config-view .api-model-result { display: grid; overflow-wrap: anywhere; }
-.api-config-view .api-model-selection-count { font-size: var(--fs-sm); color: var(--text-soft); }
+.api-config-view .api-model-selection-count {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+}
+.api-model-pages { margin-inline-start: auto; display: flex; align-items: center; gap: 6px; }
+.api-model-pages .iconbtn { width: 32px; height: 32px; }
 .api-config-view .api-model-sheet .sheet-actions { margin-top: 0; background: var(--surface); }

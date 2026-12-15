@@ -10,6 +10,7 @@ import type {
 } from "../../../shared/types";
 import { Icon } from "../../icons";
 import { useI18n, type TKey } from "../../i18n";
+import { currentPlatform } from "../../platform";
 import { Sheet } from "../../Sheet";
 import { apiConfigErrorText, apiConfigWarningText } from "./errors";
 import { ModelImportSheet } from "./ModelImportSheet";
@@ -17,6 +18,18 @@ import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
 
 const PAGE_SIZE = 20;
 const NO_MODELS: Record<number, string[]> = {};
+const BASE_DESTINATIONS = ["codex", "traecode"] as const;
+const WINDOWS_DESTINATIONS = [...BASE_DESTINATIONS, "workbuddy"] as const;
+const DESTINATION_LABELS = {
+  codex: "config.destinationCodex",
+  traecode: "config.destinationTraeCode",
+  workbuddy: "config.destinationWorkBuddy",
+} as const;
+const MODEL_ACTIONS = {
+  codex: "config.chooseCodexModels",
+  traecode: "config.chooseTraeCodeModels",
+  workbuddy: "config.chooseWorkBuddyModels",
+} as const;
 
 interface CodexDiscovery {
   source: ApiConfigKey[];
@@ -62,7 +75,10 @@ export function ApiKeyList({
 }) {
   const { t, lang } = useI18n();
   const zh = lang.startsWith("zh");
-  const [destination, setDestination] = useState<ApiConfigDestination>(initialDestination);
+  const destinations: readonly ApiConfigDestination[] = currentPlatform() === "windows" ? WINDOWS_DESTINATIONS : BASE_DESTINATIONS;
+  const [destination, setDestination] = useState<ApiConfigDestination>(
+    destinations.includes(initialDestination) ? initialDestination : "codex",
+  );
   const [page, setPage] = useState(1);
   const [keySearch, setKeySearch] = useState("");
   const [group, setGroup] = useState("");
@@ -363,7 +379,7 @@ export function ApiKeyList({
         </button>
       </header>
       <div className="api-config-tabs" role="tablist" aria-label={t("config.destination")}>
-        {(["codex", "traecode"] as const).map((value) => (
+        {destinations.map((value, index) => (
           <button
             key={value}
             type="button"
@@ -377,10 +393,10 @@ export function ApiKeyList({
             onKeyDown={(event) => {
               let next: ApiConfigDestination;
               switch (event.key) {
-                case "Home": next = "codex"; break;
-                case "End": next = "traecode"; break;
-                case "ArrowRight":
-                case "ArrowLeft": next = value === "codex" ? "traecode" : "codex"; break;
+                case "Home": next = destinations[0]; break;
+                case "End": next = destinations[destinations.length - 1]; break;
+                case "ArrowRight": next = destinations[(index + 1) % destinations.length]; break;
+                case "ArrowLeft": next = destinations[(index + destinations.length - 1) % destinations.length]; break;
                 default: return;
               }
               event.preventDefault();
@@ -388,7 +404,7 @@ export function ApiKeyList({
               document.getElementById(`${destinationId}-${next}`)?.focus();
             }}
           >
-            {value === "codex" ? t("config.destinationCodex") : t("config.destinationTraeCode")}
+            {t(DESTINATION_LABELS[value])}
           </button>
         ))}
       </div>
@@ -536,7 +552,7 @@ export function ApiKeyList({
                     </div>
                   </div>
                   <div className="api-key-tags">
-                    {key.enabled ? <span className="tag enabled">{t("config.enabled")}</span> : null}
+                    {destination !== "workbuddy" && key.enabled ? <span className="tag enabled">{t("config.enabled")}</span> : null}
                     <span className={`tag api-key-status ${key.status}`}>{t(statusKey(key.status))}</span>
                   </div>
                   <dl className="api-key-meta">
@@ -544,7 +560,7 @@ export function ApiKeyList({
                     <div><dt>{t("config.expiry")}</dt><dd>{expiry}</dd></div>
                   </dl>
                   <div className="api-key-actions">
-                    {key.actionable && (
+                    {destination !== "workbuddy" && key.actionable && (
                       <button
                         className="btn ghost"
                         type="button"
@@ -573,7 +589,7 @@ export function ApiKeyList({
                       onClick={() => setModelImportKey(key)}
                     >
                       <Icon name="download" />
-                      {t(destination === "codex" ? "config.chooseCodexModels" : "config.chooseTraeCodeModels")}
+                      {t(MODEL_ACTIONS[destination])}
                     </button>
                     {destination === "codex" && codexModels[key.id]?.length !== 0 ? (
                       <button
@@ -607,7 +623,7 @@ export function ApiKeyList({
         ) : null}
       </div>
 
-      {inspectionKey && !keys.stale && visibleKeys.includes(inspectionKey) && (
+      {destination !== "workbuddy" && inspectionKey && !keys.stale && visibleKeys.includes(inspectionKey) && (
         <ConfigInspectionSheet
           apiKey={inspectionKey}
           destination={destination}

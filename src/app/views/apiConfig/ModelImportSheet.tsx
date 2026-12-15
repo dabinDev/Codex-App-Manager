@@ -1,17 +1,98 @@
 import { useEffect, useId, useMemo, useState } from "react";
 
-import { errorCode, managerApi } from "../../../services/managerApi";
+import { errorCode, managerApi, MAX_API_CONFIG_MODELS } from "../../../services/managerApi";
 import type {
   ApiConfigDestination,
   ApiConfigKey,
   CodexModelImportReport,
   TraeCodeImportReport,
   TraeCodeProbe,
+  WorkBuddyImportReport,
 } from "../../../shared/types";
 import { Icon } from "../../icons";
 import { useI18n } from "../../i18n";
 import { Sheet } from "../../Sheet";
 import { apiConfigErrorText } from "./errors";
+
+const WORKBUDDY_PAGE_SIZE = 100;
+const MODEL_TITLES = {
+  codex: "config.modelsTitleCodex",
+  traecode: "config.modelsTitleTraeCode",
+  workbuddy: "config.modelsTitleWorkBuddy",
+} as const;
+
+function WorkBuddyReview({ apiKey, models, onEdit, onReload, onClose }: {
+  apiKey: ApiConfigKey;
+  models: string[];
+  onEdit: () => void;
+  onReload: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const title = useId();
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [report, setReport] = useState<WorkBuddyImportReport | null>(null);
+  const submit = async () => {
+    if (pending || !models.length || report) return;
+    setPending(true);
+    setFailure(null);
+    try {
+      setReport(await managerApi.apiConfigImportWorkBuddy(apiKey.id, models));
+    } catch (cause) {
+      setFailure(errorCode(cause) ?? "unknown");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <Sheet open onDismiss={onClose} dismissable={!pending} labelledBy={title} centeredInExpanded>
+      <div className="api-model-sheet">
+        <header className="api-model-sheet-heading">
+          <h3 id={title}>{t("config.modelsTitleWorkBuddy")}</h3>
+          <p>{apiKey.name} · <bdi>{apiKey.maskedKey}</bdi></p>
+        </header>
+        {report ? (
+          <div className="api-model-result committed" role="status">
+            <strong>{t("config.workBuddyCommitted", {
+              added: report.addedCount, updated: report.updatedCount, unchanged: report.unchangedCount,
+            })}</strong>
+            <span>{t("config.workBuddyHint")}</span>
+          </div>
+        ) : (
+          <div className="api-model-confirm">
+            <strong>{t("config.modelsSelected", { n: models.length })}</strong>
+            <span>{t("config.workBuddyConfirm")}</span>
+          </div>
+        )}
+        <div className="api-model-list" role="list" aria-label={t("config.inspectModels")}>
+          {models.map((model) => <div className="api-model-row" role="listitem" key={model}><code>{model}</code></div>)}
+        </div>
+        {failure && <div className="banner err" role="alert"><Icon name="alert" />{apiConfigErrorText(failure, t)}</div>}
+        {report ? (
+          <button className="btn primary" type="button" data-sheet-dismiss onClick={onClose}>{t("config.inspectClose")}</button>
+        ) : (
+          <div className="row2 sheet-actions">
+            <button className="btn ghost" type="button" disabled={pending} data-sheet-dismiss onClick={onEdit}>
+              {t("config.workBuddyEdit")}
+            </button>
+            {failure === "provider_model_unavailable" ? (
+              <button className="btn primary" type="button" onClick={onReload}>
+                <Icon name="refresh" />{t("config.refresh")}
+              </button>
+            ) : (
+              <button className="btn primary" type="button" disabled={pending} onClick={() => void submit()}>
+                <Icon name={pending ? "loader" : "download"} />
+                {t(pending ? "config.importingModels" : failure ? "config.retry" : "config.importToWorkBuddy")}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </Sheet>
+  );
+}
 
 export function ModelImportSheet({
   destination,
@@ -32,6 +113,7 @@ export function ModelImportSheet({
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [selectedOnly, setSelectedOnly] = useState(false);
+  const [page, setPage] = useState(1);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -39,6 +121,7 @@ export function ModelImportSheet({
   const [codexCloseConfirmed, setCodexCloseConfirmed] = useState(false);
   const [traeProbe, setTraeProbe] = useState<TraeCodeProbe | null>(null);
   const [traeReport, setTraeReport] = useState<TraeCodeImportReport | null>(null);
+  const [reviewingWorkBuddy, setReviewingWorkBuddy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,14 +130,18 @@ export function ModelImportSheet({
     setDefaultModel(null);
     setSearch("");
     setSelectedOnly(false);
+    setPage(1);
     setLoadError(null);
     setSubmitError(null);
     setCodexCloseConfirmed(false);
     setTraeProbe(null);
     setTraeReport(null);
+    setReviewingWorkBuddy(false);
     const loadModels = destination === "codex"
       ? managerApi.apiConfigModels(apiKey.id)
-      : managerApi.apiConfigTraeCodeModels(apiKey.id);
+      : destination === "workbuddy"
+        ? managerApi.apiConfigWorkBuddyModels(apiKey.id)
+        : managerApi.apiConfigTraeCodeModels(apiKey.id);
     void loadModels
       .then((items) => {
         if (!cancelled) {
@@ -80,8 +167,17 @@ export function ModelImportSheet({
     () => models?.filter((model) => selected.has(model)) ?? [],
     [models, selected],
   );
+  const overLimit = destination === "workbuddy" && selectedModels.length > MAX_API_CONFIG_MODELS;
   const query = search.trim().toLowerCase();
   const visibleModels = models?.filter(model => (!selectedOnly || selected.has(model)) && model.toLowerCase().includes(query));
+  // Only page the rows. Bulk actions must include every matching model.
+  const pageCount = destination === "workbuddy"
+    ? Math.max(1, Math.ceil((visibleModels?.length ?? 0) / WORKBUDDY_PAGE_SIZE))
+    : 1;
+  const currentPage = Math.min(page, pageCount);
+  const pageModels = pageCount > 1
+    ? visibleModels?.slice((currentPage - 1) * WORKBUDDY_PAGE_SIZE, currentPage * WORKBUDDY_PAGE_SIZE)
+    : visibleModels;
 
   const toggleModel = (model: string, checked: boolean) => {
     setTraeProbe(null);
@@ -90,13 +186,6 @@ export function ModelImportSheet({
       const next = new Set(current);
       if (checked) next.add(model);
       else next.delete(model);
-      setDefaultModel((currentDefault) => {
-        if (checked && currentDefault == null) return model;
-        if (!checked && currentDefault === model) {
-          return models?.find((candidate) => next.has(candidate)) ?? null;
-        }
-        return currentDefault;
-      });
       return next;
     });
   };
@@ -177,6 +266,25 @@ export function ModelImportSheet({
     }
   };
 
+  const reload = () => {
+    setReviewingWorkBuddy(false);
+    setModels(null);
+    setLoadError(null);
+    setReloadToken((value) => value + 1);
+  };
+
+  if (destination === "workbuddy" && reviewingWorkBuddy) {
+    return <WorkBuddyReview apiKey={apiKey} models={selectedModels} onClose={onClose}
+      onEdit={() => setReviewingWorkBuddy(false)} onReload={reload} />;
+  }
+
+  const proceed = () => {
+    if (destination === "workbuddy") setReviewingWorkBuddy(true);
+    else if (destination === "codex") void submitCodex();
+    else if (traeProbe) void submitTraeCode();
+    else void reviewTraeCode();
+  };
+
   return (
     <Sheet
       open
@@ -191,7 +299,7 @@ export function ModelImportSheet({
       <div className="api-model-sheet-heading">
         <div>
           <h3 id={titleId}>
-            {t(destination === "codex" ? "config.modelsTitleCodex" : "config.modelsTitleTraeCode")}
+            {t(MODEL_TITLES[destination])}
           </h3>
           <p id={descriptionId}>
             {apiKey.name} · {apiKey.groupName}
@@ -215,11 +323,7 @@ export function ModelImportSheet({
           <button
             className="btn ghost"
             type="button"
-            onClick={() => {
-              setModels(null);
-              setLoadError(null);
-              setReloadToken((value) => value + 1);
-            }}
+            onClick={reload}
           >
             {t("config.retry")}
           </button>
@@ -229,7 +333,7 @@ export function ModelImportSheet({
       {models?.length === 0 ? (
         <div className="api-model-state empty">
           <Icon name="search" />
-          <span>{t("config.modelsEmpty")}</span>
+          <span>{t(destination === "workbuddy" ? "config.workBuddyEmpty" : "config.modelsEmpty")}</span>
         </div>
       ) : null}
 
@@ -239,10 +343,11 @@ export function ModelImportSheet({
           <select className="input" value={defaultModel ?? ""} onChange={e => setDefaultModel(e.target.value)} disabled={submitting}>
             {models.map(model => <option key={model}>{model}</option>)}
           </select></label>}
-        {(destination === "traecode" || models.length > 6) && <input className="input" type="search" value={search}
+        {(destination !== "codex" || models.length > 6) && <input className="input" type="search" value={search}
           aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
-          placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"} onChange={e => setSearch(e.target.value)} />}
-        {destination === "traecode" && visibleModels && <div className="api-model-bulk">
+          placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
+          onChange={e => { setSearch(e.target.value); setPage(1); }} />}
+        {destination !== "codex" && visibleModels && <div className="api-model-bulk">
           <button type="button" className="linkbtn" disabled={submitting || visibleModels.every(model => selected.has(model))}
             onClick={() => {
               setSelected(current => new Set([...current, ...visibleModels]));
@@ -255,18 +360,18 @@ export function ModelImportSheet({
             }}>{lang.startsWith("zh") ? "取消勾选当前结果" : "Deselect matching models"}</button>
           <button type="button" className="linkbtn" aria-pressed={selectedOnly}
             disabled={submitting || (!selectedOnly && !selectedModels.length)}
-            onClick={() => { setSelectedOnly(!selectedOnly); setSearch(""); }}>
+            onClick={() => { setSelectedOnly(!selectedOnly); setSearch(""); setPage(1); }}>
             {lang.startsWith("zh") ? "只看已选" : "Selected only"} ({selectedModels.length})
           </button>
         </div>}
-        <div className="api-model-list">
+        <div className="api-model-list" key={destination === "workbuddy" ? `${currentPage}:${selectedOnly}:${query}` : destination}>
           {visibleModels?.length === 0 && <p role="status">{lang.startsWith("zh") ? "没有匹配的模型" : "No matching models"}</p>}
-          {visibleModels?.map((model) => {
+          {pageModels?.map((model) => {
             const checked = selected.has(model);
             return (
               <div className="api-model-row" key={model}>
                 <label>
-                  {destination === "traecode" ? (
+                  {destination !== "codex" ? (
                     <input
                       type="checkbox"
                       checked={checked}
@@ -369,8 +474,25 @@ export function ModelImportSheet({
         </div>
       ) : null}
 
-      <div className="api-model-selection-count" role="status">
-        {t("config.modelsSelected", { n: selectedModels.length })}
+      {overLimit && (
+        <div className="banner warn" role="alert">
+          <Icon name="alert" />
+          <span>{t("config.workBuddySelectionLimit", {
+            max: MAX_API_CONFIG_MODELS, excess: selectedModels.length - MAX_API_CONFIG_MODELS,
+          })}</span>
+        </div>
+      )}
+      <div className="api-model-selection-count">
+        <span role="status">{t("config.modelsSelected", { n: selectedModels.length })}</span>
+        {pageCount > 1 && (
+          <nav className="api-model-pages" aria-label={t("config.inspectModels")}>
+            <button type="button" className="iconbtn" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}
+              aria-label={t("config.previous")} title={t("config.previous")}><Icon name="back" /></button>
+            <span aria-live="polite">{t("config.page", { current: currentPage, total: pageCount })}</span>
+            <button type="button" className="iconbtn" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}
+              aria-label={t("config.next")} title={t("config.next")}><Icon name="chevron" /></button>
+          </nav>
+        )}
       </div>
       <div className="row2 sheet-actions">
         <button
@@ -388,27 +510,24 @@ export function ModelImportSheet({
           data-sheet-primary
           disabled={
             submitting ||
+            overLimit ||
             selectedModels.length === 0 ||
             (destination === "codex" && !codexCloseConfirmed)
           }
-          onClick={() =>
-            void (destination === "codex"
-              ? submitCodex()
-              : traeProbe
-                ? submitTraeCode()
-                : reviewTraeCode())
-          }
+          onClick={proceed}
         >
           <Icon name={submitting ? "loader" : "download"} />
           {submitting
             ? t("config.importingModels")
-            : destination === "codex"
-              ? t("config.importToCodex")
-              : traeProbe?.restartRequired
-                ? t("config.restartTraeCodeReplace")
-                : traeProbe
-                  ? t("config.replaceTraeCodeModels")
-                  : t("config.reviewTraeCodeImport")}
+            : destination === "workbuddy"
+              ? t("config.reviewWorkBuddyImport")
+              : destination === "codex"
+                ? t("config.importToCodex")
+                : traeProbe?.restartRequired
+                  ? t("config.restartTraeCodeReplace")
+                  : traeProbe
+                    ? t("config.replaceTraeCodeModels")
+                    : t("config.reviewTraeCodeImport")}
         </button>
       </div>
       </div>

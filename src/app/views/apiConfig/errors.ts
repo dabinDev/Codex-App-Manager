@@ -51,6 +51,14 @@ const ERROR_KEYS: Record<string, TKey> = {
   traecode_refresh_failed: "config.error.traecodeRefreshFailed",
   traecode_service_unavailable: "config.error.traecodeServiceUnavailable",
   traecode_busy: "config.error.traecodeBusy",
+  workbuddy_config_invalid: "config.error.workBuddyConfigInvalid",
+  workbuddy_write_failed: "config.error.workBuddyWriteFailed",
+  workbuddy_busy: "config.error.workBuddyBusy",
+  workbuddy_backup_busy: "config.error.workBuddyBackupBusy",
+  workbuddy_transaction_unavailable: "config.error.workBuddyTransactionUnavailable",
+  workbuddy_verify_failed: "config.error.workBuddyVerifyFailed",
+  workbuddy_path_unavailable: "config.error.workBuddyPathUnavailable",
+  workbuddy_model_conflict: "config.error.workBuddyModelConflict",
 };
 
 export function apiConfigErrorText(code: string | null, t: TFn): string | null {

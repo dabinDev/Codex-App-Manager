@@ -60,6 +60,38 @@ describe("API configuration IPC", () => {
     expect(JSON.stringify(invokeMock.mock.calls)).not.toContain("sk-secret");
   });
 
+  it("uses only the chosen key ID and model IDs for WorkBuddy and rejects inconsistent results", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const models = ["grok-4", "gemini-2.5-pro"];
+    const report = { addedCount: 1, updatedCount: 0, unchangedCount: 1 };
+    invokeMock.mockResolvedValueOnce(models).mockResolvedValueOnce(report);
+    await expect(managerApi.apiConfigWorkBuddyModels(41)).resolves.toEqual(models);
+    await expect(managerApi.apiConfigImportWorkBuddy(41, models)).resolves.toEqual(report);
+    expect(invokeMock.mock.calls).toEqual([
+      ["api_config_workbuddy_models", { keyId: 41 }],
+      ["api_config_import_workbuddy", { keyId: 41, models }],
+    ]);
+    await expect(managerApi.apiConfigImportWorkBuddy(41, [])).rejects.toMatchObject({ code: "provider_models_invalid" });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    invokeMock.mockResolvedValueOnce({ ...report, addedCount: 0 });
+    await expect(managerApi.apiConfigImportWorkBuddy(41, models)).rejects.toMatchObject({ code: "contract_mismatch" });
+  });
+
+  it("loads large WorkBuddy catalogs while limiting writes to 256 unique valid models", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const catalog = Array.from({ length: 257 }, (_, i) => `chat-${i}`);
+    invokeMock.mockResolvedValueOnce(catalog);
+    await expect(managerApi.apiConfigWorkBuddyModels(41)).resolves.toEqual(catalog);
+    await expect(managerApi.apiConfigImportWorkBuddy(41, catalog)).rejects.toMatchObject({ code: "provider_models_invalid" });
+    expect(invokeMock).toHaveBeenCalledOnce();
+    invokeMock.mockResolvedValueOnce({ addedCount: 256, updatedCount: 0, unchangedCount: 0 });
+    await expect(managerApi.apiConfigImportWorkBuddy(41, catalog.slice(1))).resolves.toMatchObject({ addedCount: 256 });
+    for (const invalid of [[...catalog, catalog[0]], [...catalog, ""]]) {
+      invokeMock.mockResolvedValueOnce(invalid);
+      await expect(managerApi.apiConfigWorkBuddyModels(41)).rejects.toMatchObject({ code: "contract_mismatch" });
+    }
+  });
+
   it("rejects malformed key statuses at the IPC boundary", async () => {
     window.__TAURI_INTERNALS__ = {};
     invokeMock.mockResolvedValue({

@@ -46,3 +46,5 @@ pub mod trae_inspection;
 pub mod url_guard;
 pub mod win_update;
 pub mod window_mode;
+#[cfg(windows)]
+pub mod workbuddy_import;

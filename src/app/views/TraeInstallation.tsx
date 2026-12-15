@@ -77,6 +77,7 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
     installing: zh ? `正在安装 ${name}…` : `Installing ${name}…`,
     installed: zh ? `${name} 已安装。` : `${name} is installed.`,
     install: zh ? `安装 ${name}` : `Install ${name}`,
+    configure: zh ? `配置 ${name} 模型` : `Configure ${name} models`,
     desktop: zh ? "请在 Windows 桌面客户端中安装。" : "Open the Windows desktop app to install.",
   } : base;
   const [download, setDownload] = useState<"idle" | "opening" | "opened" | "error">("idle");

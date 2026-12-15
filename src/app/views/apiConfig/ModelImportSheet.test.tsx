@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,6 +19,8 @@ vi.mock("../../../services/managerApi", async (importOriginal) => {
       apiConfigTraeCodeModels: vi.fn(),
       apiConfigProbeTraeCode: vi.fn(),
       apiConfigImportTraeCode: vi.fn(),
+      apiConfigWorkBuddyModels: vi.fn(),
+      apiConfigImportWorkBuddy: vi.fn(),
     },
   };
 });
@@ -83,6 +85,119 @@ describe("ModelImportSheet", () => {
     expect(screen.getByRole("checkbox", { name: "grok-4" })).toBeChecked();
     await user.click(screen.getByRole("button", { name: /Selected only/ }));
     expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+  });
+
+  it("reviews WorkBuddy models from this key, retries a failed write and reports verified results", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onCodexReport = vi.fn();
+    const load = vi.mocked(managerApi.apiConfigWorkBuddyModels).mockResolvedValue(["grok-4", "claude-sonnet-4", "gemini-2.5-pro"]);
+    const write = vi.mocked(managerApi.apiConfigImportWorkBuddy)
+      .mockRejectedValueOnce({ code: "workbuddy_busy" })
+      .mockResolvedValueOnce({ addedCount: 1, updatedCount: 0, unchangedCount: 1 });
+    render(
+      <ThemeProvider><I18nProvider>
+        <ModelImportSheet destination="workbuddy" apiKey={KEY} onClose={onClose} onCodexReport={onCodexReport} />
+      </I18nProvider></ThemeProvider>,
+    );
+    const select = await screen.findByRole("checkbox", { name: "grok-4" });
+    expect(load).toHaveBeenCalledWith(KEY.id);
+    expect(managerApi.apiConfigModels).not.toHaveBeenCalled();
+    expect(managerApi.apiConfigTraeCodeModels).not.toHaveBeenCalled();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    const review = screen.getByRole("button", { name: "Review WorkBuddy import" });
+    expect(review).toBeDisabled();
+    await user.click(select);
+    await user.type(screen.getByRole("searchbox"), "gemini");
+    await user.click(screen.getByRole("button", { name: /Select matching models/ }));
+    await user.click(review);
+    expect(write).not.toHaveBeenCalled();
+    expect(screen.getByText("grok-4")).toBeVisible();
+    expect(screen.getByText("gemini-2.5-pro")).toBeVisible();
+    expect(screen.queryByText("claude-sonnet-4")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Import to WorkBuddy" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/busy/i);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(write.mock.calls).toEqual([[KEY.id, ["grok-4", "gemini-2.5-pro"]], [KEY.id, ["grok-4", "gemini-2.5-pro"]]]);
+    expect(await screen.findByText(/1 added, 0 updated, 1 unchanged/)).toBeVisible();
+    expect(screen.getByText(/Custom models/)).toBeVisible();
+    expect(onCodexReport).not.toHaveBeenCalled();
+    expect(managerApi.apiConfigProbeTraeCode).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("reloads a changed WorkBuddy catalog instead of resubmitting an unavailable selection", async () => {
+    const user = userEvent.setup();
+    vi.mocked(managerApi.apiConfigWorkBuddyModels).mockResolvedValueOnce(["grok-4"]).mockResolvedValueOnce(["grok-5"]);
+    vi.mocked(managerApi.apiConfigImportWorkBuddy).mockRejectedValueOnce({ code: "provider_model_unavailable" });
+    render(
+      <ThemeProvider><I18nProvider>
+        <ModelImportSheet destination="workbuddy" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+      </I18nProvider></ThemeProvider>,
+    );
+    await user.click(await screen.findByRole("checkbox", { name: "grok-4" }));
+    await user.click(screen.getByRole("button", { name: "Review WorkBuddy import" }));
+    await user.click(screen.getByRole("button", { name: "Import to WorkBuddy" }));
+    await user.click(await screen.findByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("checkbox", { name: "grok-5" })).not.toBeChecked();
+    expect(screen.queryByText("grok-4")).toBeNull();
+    expect(screen.getByRole("button", { name: "Review WorkBuddy import" })).toBeDisabled();
+  });
+
+  it("pages WorkBuddy matches, keeps selections across pages and clamps shrinking selected results", async () => {
+    const catalog = Array.from({ length: 101 }, (_, i) => `chat-${i}`);
+    vi.mocked(managerApi.apiConfigWorkBuddyModels).mockResolvedValueOnce([...catalog, "special"]);
+    render(
+      <ThemeProvider><I18nProvider>
+        <ModelImportSheet destination="workbuddy" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+      </I18nProvider></ThemeProvider>,
+    );
+    const search = await screen.findByRole("searchbox");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(100);
+    fireEvent.click(screen.getByText("chat-0"));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    fireEvent.click(screen.getByText("chat-100"));
+    fireEvent.click(screen.getByRole("button", { name: "Selected only (2)" }));
+    expect(screen.getByRole("checkbox", { name: "chat-0" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "chat-100" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Selected only (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(search, { target: { value: "chat-" } });
+    expect(screen.getByText("Page 1 of 2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Select matching models (101)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Selected only (101)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "chat-100" }));
+    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(100);
+    expect(screen.queryByText("special")).toBeNull();
+  });
+
+  it("keeps the entire WorkBuddy catalog searchable and flags oversized selections before review", async () => {
+    const catalog = Array.from({ length: 257 }, (_, i) => `chat-${i}`);
+    vi.mocked(managerApi.apiConfigWorkBuddyModels).mockResolvedValueOnce(catalog);
+    render(
+      <ThemeProvider><I18nProvider>
+        <ModelImportSheet destination="workbuddy" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+      </I18nProvider></ThemeProvider>,
+    );
+    const search = await screen.findByRole("searchbox");
+    const review = screen.getByRole("button", { name: "Review WorkBuddy import" });
+    fireEvent.change(search, { target: { value: "chat-256" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "chat-256" }));
+    expect(review).toBeEnabled();
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Select matching models/ }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/256/);
+    expect(screen.getByText("257 models selected")).toBeVisible();
+    expect(review).toBeDisabled();
+    fireEvent.change(search, { target: { value: "chat-0" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "chat-0" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("256 models selected")).toBeVisible();
+    expect(review).toBeEnabled();
   });
 
   it("shows only GPT models in the Codex model selector", async () => {

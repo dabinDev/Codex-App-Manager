@@ -15,7 +15,7 @@ import { Uninstall } from "./views/Uninstall";
 import { CodexConfig } from "./views/CodexConfig";
 import { Toolbox } from "./views/Toolbox";
 
-type View = "home" | "settings" | "about" | "uninstall" | "config" | "traeConfig" | "toolbox" | "imageStudio" | "submission";
+type View = "home" | "settings" | "about" | "uninstall" | "config" | "traecode" | "workbuddy" | "toolbox" | "imageStudio" | "submission";
 
 function focusPageTarget(root: ParentNode | null) {
   if (!root) return;
@@ -35,6 +35,7 @@ function focusPageTarget(root: ParentNode | null) {
 function Shell() {
   const [history, setHistory] = useState<View[]>(["home"]);
   const view = history[history.length - 1];
+  const productConfig = view === "traecode" || view === "workbuddy";
   const navigate = (target: View) => {
     setHistory((previous) => {
       if (previous[previous.length - 1] === target) return previous;
@@ -78,16 +79,16 @@ function Shell() {
   return (
     <>
       <Rail
-        section={view === "about" || view === "uninstall" ? "settings" : view === "traeConfig" ? "config" : view}
+        section={view === "about" || view === "uninstall" ? "settings" : productConfig ? "config" : view}
         onNavigate={(section) => {
           const target: View = section;
-          if (target === view || (target === "config" && view === "traeConfig")) return;
+          if (target === view || (target === "config" && productConfig)) return;
           if (target === "home") withViewTransition(() => navigate("home"));
           else navigate(target);
         }}
       />
       <div data-view="home" style={{ display: view === "home" ? "contents" : "none" }}>
-        <Home onOpenSettings={() => navigate("settings")} onOpenTraeConfig={() => navigate("traeConfig")}>
+        <Home onOpenSettings={() => navigate("settings")} onOpenProductConfig={navigate}>
           <HomeTasks
             onOpenConfig={() => navigate("config")}
             onOpenStudio={() => navigate("imageStudio")}
@@ -123,9 +124,9 @@ function Shell() {
           <Uninstall onBack={back} />
         </div>
       ) : null}
-      {view === "config" || view === "traeConfig" ? (
+      {view === "config" || productConfig ? (
         <div data-view={view} style={{ display: "contents" }}>
-          <CodexConfig key={view} onBack={back} initialDestination={view === "traeConfig" ? "traecode" : "codex"} />
+          <CodexConfig key={view} onBack={back} initialDestination={productConfig ? view : "codex"} />
         </div>
       ) : null}
     </>

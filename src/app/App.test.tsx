@@ -9,8 +9,11 @@ vi.mock("./components", async (importOriginal) => {
   return { ...actual, QuitConfirm: () => null };
 });
 
-vi.mock("./views/Home", () => ({ Home: ({ onOpenTraeConfig }: { onOpenTraeConfig: () => void }) =>
-  <main>Home view<button onClick={onOpenTraeConfig}>Configure TRAE</button></main> }));
+vi.mock("./views/Home", () => ({ Home: ({ onOpenProductConfig }: { onOpenProductConfig: (product: string) => void }) =>
+  <main>Home view
+    <button onClick={() => onOpenProductConfig("traecode")}>Configure TRAE</button>
+    <button onClick={() => onOpenProductConfig("workbuddy")}>Configure WorkBuddy</button>
+  </main> }));
 vi.mock("./views/Settings", () => ({ Settings: () => <main>Settings view</main> }));
 vi.mock("./views/About", () => ({ About: () => null }));
 vi.mock("./views/Uninstall", () => ({ Uninstall: () => null }));
@@ -34,10 +37,10 @@ describe("App API configuration route", () => {
     expect(screen.getByText("Config view")).toBeInTheDocument();
   });
 
-  it("opens the TRAE configuration destination from its installation page", async () => {
+  it.each([["TRAE", "traecode"], ["WorkBuddy", "workbuddy"]])("opens the %s configuration destination from its installation page", async (name, destination) => {
     render(<App />);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Configure TRAE" }));
-    expect(screen.getByText("Config view")).toHaveAttribute("data-initial-destination", "traecode");
+    await userEvent.setup().click(screen.getByRole("button", { name: `Configure ${name}` }));
+    expect(screen.getByText("Config view")).toHaveAttribute("data-initial-destination", destination);
     expect(screen.getByRole("button", { name: "API configuration" })).toHaveAttribute("aria-current", "page");
   });
 

@@ -485,7 +485,13 @@ export interface ApiConfigWriteReport {
   errorCode: string | null;
 }
 
-export type ApiConfigDestination = "codex" | "traecode";
+export type ApiConfigDestination = "codex" | "traecode" | "workbuddy";
+
+export interface WorkBuddyImportReport {
+  addedCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+}
 
 export interface CodexModelImportReport extends ApiConfigWriteReport {
   catalogPath: string;

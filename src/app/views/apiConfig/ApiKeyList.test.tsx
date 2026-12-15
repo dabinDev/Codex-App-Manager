@@ -11,8 +11,11 @@ import type {
   InspectionReport,
 } from "../../../shared/types";
 import { I18nProvider } from "../../i18n";
+import { currentPlatform } from "../../platform";
 import { ThemeProvider } from "../../theme";
 import { ApiKeyList } from "./ApiKeyList";
+
+vi.mock("../../platform", () => ({ currentPlatform: vi.fn() }));
 
 vi.mock("../../../services/managerApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../services/managerApi")>();
@@ -105,6 +108,7 @@ function renderKeyList(
 
 describe("ApiKeyList", () => {
   beforeEach(() => {
+    vi.mocked(currentPlatform).mockReturnValue("windows");
     localStorage.setItem("cam.lang", "en");
     api.apiConfigKeys.mockReset();
     api.apiConfigSession.mockReset();
@@ -137,6 +141,43 @@ describe("ApiKeyList", () => {
     await userEvent.setup().click(screen.getByRole("tab", {name: "TraeCode"}));
     expect(screen.getByTestId("api-key-2")).toBeVisible();
     expect(screen.queryByRole("button", {name: "Import to CCS"})).not.toBeInTheDocument();
+  });
+
+  it("supports WorkBuddy keyboard navigation and key groups without Codex or TraeCode actions", async () => {
+    const user = userEvent.setup();
+    renderKeyList(list([
+      activeKey({ name: "Grok key", groupName: "Grok", enabled: true }),
+      activeKey({ id: 2, status: "inactive", actionable: false }),
+    ]), { initialDestination: "workbuddy" });
+    const tab = screen.getByRole("tab", { name: "WorkBuddy", selected: true });
+    expect(within(screen.getByTestId("api-key-1")).getByRole("button", { name: "Choose WorkBuddy models" })).toBeEnabled();
+    expect(within(screen.getByTestId("api-key-2")).getByRole("button", { name: "Choose WorkBuddy models" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Import to CCS|Check local configuration|Write to computer/i })).toBeNull();
+    expect(screen.queryByText("Enabled")).toBeNull();
+    expect(api.apiConfigModels).not.toHaveBeenCalled();
+    tab.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("tab", { name: "TraeCode", selected: true })).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(tab).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Codex", selected: true })).toHaveFocus();
+  });
+
+  it.each(["macos", "other"] as const)("skips WorkBuddy on %s for initial selection and keyboard navigation", async (platform) => {
+    vi.mocked(currentPlatform).mockReturnValue(platform);
+    const user = userEvent.setup();
+    renderKeyList(list([activeKey()]), { initialDestination: "workbuddy" });
+    expect(screen.queryByRole("tab", { name: "WorkBuddy" })).toBeNull();
+    const codex = screen.getByRole("tab", { name: "Codex", selected: true });
+    expect(await screen.findByRole("button", { name: "Write to computer" })).toBeEnabled();
+    codex.focus();
+    await user.keyboard("{End}");
+    expect(screen.getByRole("tab", { name: "TraeCode", selected: true })).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(codex).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("tab", { name: "TraeCode", selected: true })).toHaveFocus();
   });
 
   it("filters GPT keys before pagination even when they follow a full page of other keys", async () => {

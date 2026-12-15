@@ -2089,6 +2089,45 @@ pub async fn api_config_traecode_models(
         .map_err(orange_command_error)
 }
 
+#[cfg(windows)]
+#[tauri::command]
+pub async fn api_config_workbuddy_models(
+    state: State<'_, ManagerState>,
+    key_id: u64,
+) -> Result<Vec<String>, CommandError> {
+    state
+        .orange
+        .models_for_key(key_id)
+        .await
+        .map(crate::app::workbuddy_import::chat_models)
+        .map_err(orange_command_error)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn api_config_import_workbuddy(
+    state: State<'_, ManagerState>,
+    key_id: u64,
+    models: Vec<String>,
+) -> Result<crate::app::workbuddy_import::WorkBuddyImportReport, CommandError> {
+    let selected = crate::app::codex_model_config::normalize_model_selection(&models)
+        .map_err(codex_model_config_command_error)?;
+    let current = api_config_workbuddy_models(state.clone(), key_id).await?;
+    crate::app::codex_model_config::ensure_models_are_current(&selected, &current)
+        .map_err(codex_model_config_command_error)?;
+    let key = state.orange.full_key(key_id).await.map_err(orange_command_error)?;
+    let _operation = begin_guard(&state, OperationKind::ProviderWrite)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::app::workbuddy_import::import_models(&selected, &key).map_err(|code| CommandError {
+            code: code.into(),
+            message: "WorkBuddy model import failed".into(),
+            retry_after_unix: None,
+        })
+    })
+    .await
+    .map_err(|_| AppError::Internal("WorkBuddy model import task failed".into()))?
+}
+
 #[tauri::command]
 pub async fn api_config_import_codex(
     state: State<'_, ManagerState>,

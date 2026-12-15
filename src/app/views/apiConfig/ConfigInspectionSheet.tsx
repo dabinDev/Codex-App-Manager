@@ -25,7 +25,7 @@ function Status({ state }: { state: CheckState }) {
 
 export function ConfigInspectionSheet({ apiKey, destination, availableModels, onClose, onConfigure }: {
   apiKey: ApiConfigKey;
-  destination: ApiConfigDestination;
+  destination: Exclude<ApiConfigDestination, "workbuddy">;
   availableModels?: string[];
   onClose: () => void;
   onConfigure: () => void;

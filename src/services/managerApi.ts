@@ -35,6 +35,7 @@ import type {
   OpenCodexStatus,
   TraeCodeImportReport,
   TraeCodeProbe,
+  WorkBuddyImportReport,
   WinInstallStatus,
   WinPerformReport,
   WinStageReport,
@@ -599,7 +600,7 @@ const TRAECODE_IMPORT_OUTCOMES = new Set([
   "partial",
   "failed_before_mutation",
 ]);
-const MAX_API_CONFIG_MODELS = 256;
+export const MAX_API_CONFIG_MODELS = 256;
 const MAX_API_CONFIG_MODEL_ID_LENGTH = 512;
 const ALIGNMENT_OUTCOMES = new Set([
   "committed",
@@ -727,14 +728,17 @@ function isModelId(value: unknown): value is string {
   );
 }
 
-function modelIdsAreValid(value: unknown, allowEmpty: boolean): value is string[] {
+function isModelCatalog(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
-    value.length <= MAX_API_CONFIG_MODELS &&
-    (allowEmpty || value.length > 0) &&
     value.every(isModelId) &&
     new Set(value).size === value.length
   );
+}
+
+function modelIdsAreValid(value: unknown, allowEmpty: boolean): value is string[] {
+  return Array.isArray(value) && value.length <= MAX_API_CONFIG_MODELS &&
+    (allowEmpty || value.length > 0) && isModelCatalog(value);
 }
 
 function modelImportRequestError(
@@ -772,6 +776,17 @@ function guardCodexModelImport(report: CodexModelImportReport): CodexModelImport
   ) {
     throw contractError("Codex model import report");
   }
+  return report;
+}
+
+function guardWorkBuddyImport(report: WorkBuddyImportReport, count: number): WorkBuddyImportReport {
+  if (
+    !isRecord(report) ||
+    !nonNegativeInteger(report.addedCount) ||
+    !nonNegativeInteger(report.updatedCount) ||
+    !nonNegativeInteger(report.unchangedCount) ||
+    report.addedCount + report.updatedCount + report.unchangedCount !== count
+  ) throw contractError("WorkBuddy import report");
   return report;
 }
 
@@ -977,6 +992,22 @@ export const managerApi = {
     const invalid = modelImportRequestError(keyId);
     if (invalid) return Promise.reject(invalid);
     return invoke<string[]>("api_config_traecode_models", { keyId }).then(guardApiConfigModels);
+  },
+  apiConfigWorkBuddyModels(keyId: number): Promise<string[]> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const invalid = modelImportRequestError(keyId);
+    if (invalid) return Promise.reject(invalid);
+    return invoke<string[]>("api_config_workbuddy_models", { keyId }).then((models) => {
+      if (!isModelCatalog(models)) throw contractError("WorkBuddy model list");
+      return models;
+    });
+  },
+  apiConfigImportWorkBuddy(keyId: number, models: string[]): Promise<WorkBuddyImportReport> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    const invalid = modelImportRequestError(keyId, models);
+    if (invalid) return Promise.reject(invalid);
+    return invoke<WorkBuddyImportReport>("api_config_import_workbuddy", { keyId, models })
+      .then((report) => guardWorkBuddyImport(report, models.length));
   },
   apiConfigImportCodex(
     keyId: number,

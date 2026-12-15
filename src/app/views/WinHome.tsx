@@ -130,13 +130,13 @@ function storeProvenanceRecovery(value: ProvenanceRecovery | null) {
 // the win_* backend (codex-win-engine): MSIX sideload or portable fallback.
 export function WinHome({
   onOpenSettings,
-  onOpenTraeConfig,
+  onOpenProductConfig,
   children,
   hostArchitecture,
   managerUpdatePrompt,
 }: {
   onOpenSettings: () => void;
-  onOpenTraeConfig?: () => void;
+  onOpenProductConfig?: (product: "traecode" | "workbuddy") => void;
   children?: ReactNode;
   hostArchitecture?: string | null;
   managerUpdatePrompt?: ManagerUpdatePromptController;
@@ -1768,7 +1768,9 @@ export function WinHome({
                 product={product}
                 recoveryId={desktopRecovery === undefined ? undefined : desktopRecovery?.product === product ? desktopRecovery.id : null}
                 onRecoveryEnded={finishDesktopRecovery}
-                onConfigure={product === "trae" ? onOpenTraeConfig : undefined}
+                onConfigure={onOpenProductConfig && (product === "trae" || product === "workbuddy")
+                  ? () => onOpenProductConfig(product === "trae" ? "traecode" : "workbuddy")
+                  : undefined}
                 disabled={locked || (busy !== null && busy !== "plan")}
               />
             ))}

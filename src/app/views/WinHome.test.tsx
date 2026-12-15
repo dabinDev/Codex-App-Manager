@@ -203,11 +203,11 @@ function WinHomeWithManagerPrompt() {
   return <WinHome onOpenSettings={vi.fn()} managerUpdatePrompt={managerUpdatePrompt} />;
 }
 
-function renderWinHome(withManagerPrompt = false, onOpenTraeConfig?: () => void) {
+function renderWinHome(withManagerPrompt = false, onOpenProductConfig?: (product: "traecode" | "workbuddy") => void) {
   return render(
     <ThemeProvider>
       <I18nProvider>
-        {withManagerPrompt ? <WinHomeWithManagerPrompt /> : <WinHome onOpenSettings={vi.fn()} onOpenTraeConfig={onOpenTraeConfig} />}
+        {withManagerPrompt ? <WinHomeWithManagerPrompt /> : <WinHome onOpenSettings={vi.fn()} onOpenProductConfig={onOpenProductConfig} />}
       </I18nProvider>
     </ThemeProvider>,
   );
@@ -244,6 +244,16 @@ describe("WinHome state machine", () => {
     expect(card.getByRole("status")).toHaveTextContent(name + " 已安装。");
   });
 
+  it("opens WorkBuddy model settings from its installed product row and keeps the official download", async () => {
+    api.desktopProductInstalled.mockResolvedValueOnce(true);
+    const configure = vi.fn();
+    renderWinHome(false, configure);
+    const card = within(screen.getByRole("region", { name: "WorkBuddy" }));
+    await userEvent.setup().click(await card.findByRole("button", { name: "配置 WorkBuddy 模型" }));
+    expect(configure).toHaveBeenCalledWith("workbuddy");
+    expect(card.getByRole("button", { name: "WorkBuddy 官网下载" })).toBeEnabled();
+  });
+
   it("shows Codex and TRAE together and blocks conflicting actions while installing TRAE", async () => {
     const user = userEvent.setup();
     const finished = deferred<"installed">();
@@ -266,7 +276,7 @@ describe("WinHome state machine", () => {
     await act(async () => { finished.resolve("installed"); });
     expect(settingsButton).toBeEnabled();
     await user.click(await screen.findByRole("button", { name: "配置 TRAE 模型" }));
-    expect(configure).toHaveBeenCalledOnce();
+    expect(configure).toHaveBeenCalledWith("traecode");
     expect(codex).toBeEnabled();
   });
 
