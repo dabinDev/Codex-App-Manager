@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use serde_json::json;
 use thiserror::Error;
@@ -139,39 +140,64 @@ pub fn codex_models(current: &[String]) -> Vec<String> {
         .collect()
 }
 
+fn model_metadata(slug: &str) -> serde_json::Value {
+    static OFFICIAL: LazyLock<serde_json::Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../data/codex-models-0.164.0.json"))
+            .expect("versioned official model catalog must be valid JSON")
+    });
+    let models = OFFICIAL["models"].as_array().unwrap();
+    let find = |id: &str| {
+        models
+            .iter()
+            .find(|entry| entry["slug"].as_str() == Some(id))
+    };
+    let mut entry = find(slug).cloned().unwrap_or_else(|| {
+        json!({
+            "slug": slug,
+            "display_name": slug,
+            "description": format!("{slug} via {SERVICE_NAME}"),
+            "shell_type": "unified_exec",
+            "base_instructions": "You are a helpful coding assistant.",
+            "supported_reasoning_levels": [],
+            "default_reasoning_level": null,
+            "support_verbosity": false,
+            "truncation_policy": { "mode": "bytes", "limit": 10000 },
+            "experimental_supported_tools": [],
+            "input_modalities": ["text"]
+        })
+    });
+    // Codex 0.178 knows these IDs, but the bundled snapshot predates them.
+    // Reuse only effort descriptions, not another model's tools or instructions.
+    let efforts: &[&str] = match slug {
+        // The API provider rejects ultra and persistent even when the client lists them.
+        "gpt-6.3-astra" => &["low", "medium", "high", "xhigh", "max"],
+        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" => {
+            &["low", "medium", "high", "xhigh", "max", "ultra"]
+        }
+        _ => return entry,
+    };
+    let descriptions = find("gpt-6-astra").and_then(|m| m["supported_reasoning_levels"].as_array());
+    entry["supported_reasoning_levels"] = efforts
+        .iter()
+        .map(|&effort| {
+            let description = descriptions
+                .and_then(|levels| levels.iter().find(|level| level["effort"] == effort))
+                .and_then(|level| level["description"].as_str())
+                .unwrap_or(effort);
+            json!({ "effort": effort, "description": description })
+        })
+        .collect();
+    entry["default_reasoning_level"] = json!("low");
+    entry
+}
+
 pub fn build_model_catalog(models: &[String]) -> Result<Vec<u8>, CodexModelConfigError> {
     let models = normalize_model_selection(models)?;
-    let official: serde_json::Value =
-        serde_json::from_str(include_str!("../../data/codex-models-0.164.0.json"))
-            .expect("versioned official model catalog must be valid JSON");
     let entries = models
         .iter()
         .enumerate()
         .map(|(index, slug)| {
-            let mut entry = official["models"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["slug"].as_str() == Some(slug.as_str()))
-                .cloned()
-                .unwrap_or_else(|| {
-                    json!({
-                        "slug": slug,
-                        "display_name": slug,
-                        "description": format!("{slug} via {SERVICE_NAME}"),
-                        "shell_type": "unified_exec",
-                        "visibility": "list",
-                        "supported_in_api": true,
-                        "priority": index + 1,
-                    "base_instructions": "You are a helpful coding assistant.",
-                        "supported_reasoning_levels": [],
-                        "default_reasoning_level": null,
-                        "support_verbosity": false,
-                        "truncation_policy": { "mode": "bytes", "limit": 10000 },
-                        "experimental_supported_tools": [],
-                        "input_modalities": ["text"]
-                    })
-                });
+            let mut entry = model_metadata(slug);
             // Only advertise selected, available models. Keep known model tool/prompt
             // metadata intact; unknown IDs use conservative optional capabilities.
             entry["visibility"] = json!("list");
@@ -211,7 +237,34 @@ pub fn merge_codex_config(
         .get("profile")
         .and_then(|item| item.as_str())
         .map(str::to_owned);
-    set_model_settings(document.as_table_mut(), &catalog_path, default_model);
+    let metadata = model_metadata(default_model);
+    let profile_effort = active_profile.as_ref().and_then(|profile| {
+        document
+            .get("profiles")?
+            .get(profile)?
+            .get("model_reasoning_effort")?
+            .as_str()
+    });
+    let effort = profile_effort
+        .filter(|level| supports_effort(&metadata, level))
+        .or_else(|| {
+            document
+                .get("model_reasoning_effort")?
+                .as_str()
+                .filter(|level| supports_effort(&metadata, level))
+        })
+        .or_else(|| metadata["default_reasoning_level"].as_str())
+        .map(str::to_owned);
+    let set_model = |table: &mut dyn toml_edit::TableLike| {
+        set_model_settings(
+            table,
+            &catalog_path,
+            default_model,
+            &metadata,
+            effort.as_deref(),
+        );
+    };
+    set_model(document.as_table_mut());
     document["openai_base_url"] = toml_edit::value(base_url);
     document["cli_auth_credentials_store"] = toml_edit::value("file");
     document["forced_login_method"] = toml_edit::value("api");
@@ -221,7 +274,7 @@ pub fn merge_codex_config(
             .and_then(|item| item.get_mut(&profile))
             .and_then(|item| item.as_table_like_mut())
             .ok_or(CodexModelConfigError::InvalidConfig)?;
-        set_model_settings(table, &catalog_path, default_model);
+        set_model(table);
         // Codex 0.164 rejects the legacy root `profile` selector. Materialize
         // its supported settings without activating formerly ignored fields.
         let entries = table
@@ -295,17 +348,41 @@ fn merge_profile_item(table: &mut dyn toml_edit::TableLike, key: &str, item: tom
     }
 }
 
-fn set_model_settings(table: &mut dyn toml_edit::TableLike, catalog: &str, model: &str) {
+fn supports_effort(metadata: &serde_json::Value, effort: &str) -> bool {
+    metadata["supported_reasoning_levels"]
+        .as_array()
+        .is_some_and(|levels| {
+            levels
+                .iter()
+                .any(|level| level["effort"].as_str() == Some(effort))
+        })
+}
+
+fn set_model_settings(
+    table: &mut dyn toml_edit::TableLike,
+    catalog: &str,
+    model: &str,
+    metadata: &serde_json::Value,
+    effort: Option<&str>,
+) {
     set_string_preserving_comments(table, "model_provider", MANAGED_PROVIDER);
     set_string_preserving_comments(table, "model", model);
     set_string_preserving_comments(table, "model_catalog_json", catalog);
-    // The selected model's metadata supplies its defaults, not the previous model.
-    for key in [
-        "model_reasoning_effort",
-        "model_reasoning_summary",
-        "model_verbosity",
-        "service_tier",
-    ] {
+    if let Some(effort) = effort {
+        set_string_preserving_comments(table, "model_reasoning_effort", effort);
+        if let Some(plan) = table.get("plan_mode_reasoning_effort") {
+            if !plan
+                .as_str()
+                .is_some_and(|level| supports_effort(metadata, level))
+            {
+                set_string_preserving_comments(table, "plan_mode_reasoning_effort", effort);
+            }
+        }
+    } else {
+        table.remove("model_reasoning_effort");
+        table.remove("plan_mode_reasoning_effort");
+    }
+    for key in ["model_reasoning_summary", "model_verbosity", "service_tier"] {
         table.remove(key);
     }
 }
@@ -443,6 +520,106 @@ wire_api = "responses"
             value,
             json!({"auth_mode":"apikey","OPENAI_API_KEY":"sk-test-only"})
         );
+    }
+
+    #[test]
+    fn astra_has_valid_efforts_even_as_a_secondary_model() {
+        let bytes = build_model_catalog(&["gpt-5.5".into(), "gpt-6.3-astra".into()]).unwrap();
+        let catalog: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let astra = &catalog["models"][1];
+        let levels: Vec<_> = astra["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|level| level["effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(levels, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(astra["default_reasoning_level"], "low");
+    }
+
+    #[test]
+    fn import_uses_model_specific_defaults_without_overriding_supported_efforts() {
+        for (model, previous, expected) in [
+            ("gpt-6.3-astra", None, Some("low")),
+            ("gpt-6.3-astra", Some("ultra"), Some("low")),
+            ("gpt-6.3-astra", Some("persistent"), Some("low")),
+            ("gpt-6.2-astra", Some("ultra"), Some("ultra")),
+            ("gpt-6.2-sol", None, Some("low")),
+            ("gpt-6.1-terra", Some("max"), Some("max")),
+            ("gpt-5.5", Some("max"), Some("medium")),
+            ("gpt-unknown-test", Some("high"), None),
+        ] {
+            let before = previous.map(|level| format!("model_reasoning_effort = \"{level}\"\n"));
+            let bytes = merge_codex_config(
+                before.as_deref().map(str::as_bytes),
+                "https://tomato.beinai.cc/v1",
+                Path::new("C:/catalog.json"),
+                model,
+            )
+            .unwrap();
+            let config: toml::Value = toml::from_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
+            assert_eq!(
+                config
+                    .get("model_reasoning_effort")
+                    .and_then(toml::Value::as_str),
+                expected,
+                "{model}"
+            );
+            assert!(config.get("plan_mode_reasoning_effort").is_none());
+        }
+    }
+
+    #[test]
+    fn unknown_model_drops_stale_efforts_including_the_active_plan_override() {
+        let before = br#"profile = "work"
+model_reasoning_effort = "high"
+plan_mode_reasoning_effort = "max"
+[profiles.work]
+model_reasoning_effort = "high"
+plan_mode_reasoning_effort = "ultra"
+"#;
+        let bytes = merge_codex_config(
+            Some(before),
+            "https://tomato.beinai.cc/v1",
+            Path::new("C:/catalog.json"),
+            "gpt-unknown-test",
+        )
+        .unwrap();
+        let config: toml::Value = toml::from_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        for table in [&config, &config["profiles"]["work"]] {
+            assert!(table.get("model_reasoning_effort").is_none());
+            assert!(table.get("plan_mode_reasoning_effort").is_none());
+        }
+    }
+
+    #[test]
+    fn import_reconciles_effort_with_active_profile_and_preserves_other_profiles() {
+        let before = br#"profile = "work"
+model_reasoning_effort = "high"
+[profiles.work]
+model_reasoning_effort = "max" # preferred
+plan_mode_reasoning_effort = "none"
+[profiles.other]
+model_reasoning_effort = "ultra"
+"#;
+        let bytes = merge_codex_config(
+            Some(before),
+            "https://tomato.beinai.cc/v1",
+            Path::new("C:/catalog.json"),
+            "gpt-6.3-astra",
+        )
+        .unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let config: toml::Value = toml::from_str(text).unwrap();
+        for table in [&config, &config["profiles"]["work"]] {
+            assert_eq!(table["model_reasoning_effort"].as_str(), Some("max"));
+            assert_eq!(table["plan_mode_reasoning_effort"].as_str(), Some("max"));
+        }
+        assert_eq!(
+            config["profiles"]["other"]["model_reasoning_effort"].as_str(),
+            Some("ultra")
+        );
+        assert!(text.contains("# preferred"));
     }
 
     #[test]

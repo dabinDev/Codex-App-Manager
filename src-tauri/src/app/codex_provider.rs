@@ -969,6 +969,42 @@ mod tests {
     }
 
     #[test]
+    fn astra_import_and_key_rewrite_keep_config_and_catalog_in_sync() {
+        let (root, paths) = fixture("astra-effort");
+        let config = paths.codex_home.join("config.toml");
+        fs::write(&config, "model_reasoning_effort = \"none\"\n").unwrap();
+        let models = ["gpt-5.5".into(), "gpt-6.3-astra".into()];
+        let report =
+            write_model_provider_files_at(&paths, "test-key", &models, &models[1], false).unwrap();
+        assert!(report.write_verified);
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.codex_home.join(CATALOG_NAME)).unwrap())
+                .unwrap();
+        let default_effort = catalog["models"][1]["default_reasoning_level"]
+            .as_str()
+            .unwrap();
+        let mut doc = fs::read_to_string(&config)
+            .unwrap()
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        assert_eq!(doc["model_reasoning_effort"].as_str(), Some(default_effort));
+        doc["model_reasoning_effort"] = toml_edit::value("xhigh");
+        fs::write(&config, doc.to_string()).unwrap();
+        let report = write_available_provider_files(
+            begin_provider_write_at(&paths).unwrap(),
+            "new-test-key",
+            &models,
+            false,
+        )
+        .unwrap();
+        assert!(report.write_verified);
+        let doc: toml::Value = toml::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(doc["model"].as_str(), Some("gpt-6.3-astra"));
+        assert_eq!(doc["model_reasoning_effort"].as_str(), Some("xhigh"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn available_write_keeps_supported_default_and_rejects_non_gpt_keys() {
         let (root, paths) = fixture("available-models");
         fs::write(
