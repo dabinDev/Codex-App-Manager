@@ -27,7 +27,9 @@ jobs:
           printf '%s  %s\n' "$DIGEST" "$file" > SHA256SUMS
           sha256sum --check SHA256SUMS
           cat > notes.md <<'NOTES'
-          烂番茄安装器 0.5.25 适用于 Windows x64。
+          烂番茄安装器 0.5.25 适用于 Windows x64。此预发布包由本地 Docker 构建，供试用。
+
+          本地前端和 Windows Rust 测试通过。远端 Rust 静态检查和依赖审计有失败项，请查看 [GitHub 检查结果](https://github.com/dabinDev/Codex-App-Manager/actions/runs/50527858965)。
 
           - 浅色界面采用深蓝导航、灰白工作区和钴蓝按钮。深色界面采用深灰蓝背景和浅蓝按钮。
           - 首页的密钥、生图、投稿入口用三种图标底色区分。高缩放下，矮窗口会自动缩小快捷按钮的上下留白。
@@ -35,5 +37,5 @@ jobs:
 
           请下载下方的 **Tomato-Manager_0.5.25_x64-setup.exe**，可用 **SHA256SUMS** 校验文件。此安装包未做 Windows Authenticode 签名，首次运行时系统可能提示未知发布者。
           NOTES
-          gh release create "$tag" --verify-tag --title "烂番茄安装器 0.5.25 · Windows x64" --notes-file notes.md --latest "$file" SHA256SUMS
-          gh release view "$tag" --json isDraft,assets,url --jq 'select(.isDraft == false and (.assets | length) == 2) | .url'
+          gh release create "$tag" --verify-tag --title "烂番茄安装器 0.5.25 · Windows x64" --notes-file notes.md --prerelease "$file" SHA256SUMS
+          gh release view "$tag" --json isDraft,isPrerelease,assets,url | jq -e 'select(.isDraft == false and .isPrerelease == true and (.assets | length) == 2) | .url'
