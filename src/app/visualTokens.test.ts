@@ -26,15 +26,41 @@ function contrastRatio(first: string, second: string) {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+function themeBlock(theme: string) {
+  return styles.split(`[data-theme="${theme}"] {`)[1].split("}")[0];
+}
+
+function checkContrast(block: string, foreground: string, background: string, minimum = 4.5) {
+  const ratio = contrastRatio(tokenHex(block, foreground), tokenHex(block, background));
+  expect(ratio, `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
+}
+
 describe("application visual tokens", () => {
   it.each(["dark", "light"])("keeps text and primary controls readable in %s mode", (theme) => {
-    const block = styles.split(`[data-theme="${theme}"] {`)[1].split("}")[0];
+    const block = themeBlock(theme);
     for (const state of ["--accent", "--accent-hover", "--accent-pressed"]) {
-      expect(contrastRatio(tokenHex(block, state), tokenHex(block, "--accent-ink"))).toBeGreaterThanOrEqual(4.5);
+      checkContrast(block, "--accent-ink", state);
     }
-    for (const color of ["--text", "--text-soft", "--text-faint", "--success-deep", "--amber-deep", "--danger-deep"]) {
-      expect(contrastRatio(tokenHex(block, color), tokenHex(block, "--surface"))).toBeGreaterThanOrEqual(4.5);
+    for (const background of ["--bg", "--surface", "--surface-2"]) {
+      for (const color of ["--text", "--text-soft", "--text-faint", "--accent-deep"]) {
+        checkContrast(block, color, background);
+      }
+      checkContrast(block, "--ring-focus", background, 3);
     }
+    for (const color of ["--success-deep", "--amber-deep", "--danger-deep"]) {
+      checkContrast(block, color, "--surface");
+    }
+  });
+
+  it.each(["dark", "light"])("keeps the navigation readable in %s mode", (theme) => {
+    const rail = styles.split(':root[data-window-mode="expanded"] .rail {')[1]
+      .split("}")[0]
+      .replace("var(--rail-bg)", tokenHex(themeBlock(theme), "--rail-bg"));
+    checkContrast(rail, "--text-soft", "--surface");
+    checkContrast(rail, "--text-faint", "--surface");
+    checkContrast(rail, "--text", "--surface-2");
+    checkContrast(rail, "--accent-deep", "--accent-tint");
+    checkContrast(rail, "--ring-focus", "--surface", 3);
   });
 
   it("caps card and control radii and removes decorative background effects", () => {

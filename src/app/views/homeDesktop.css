@@ -132,10 +132,10 @@
 .home-tasks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .home-task {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) 16px;
+  grid-template-columns: 32px minmax(0, 1fr) 16px;
   align-items: center;
   gap: 10px;
-  padding: 15px var(--row-inset);
+  padding: 12px var(--row-inset);
   text-align: start;
   color: var(--text);
   border: 1px solid var(--line);
@@ -143,8 +143,15 @@
   background: var(--surface);
 }
 .home-task strong { font-size: var(--fs-body); font-weight: 580; overflow-wrap: anywhere; }
-.home-task > svg { width: 19px; height: 19px; color: var(--accent-deep); }
-.home-task:nth-child(2) > svg:first-child { color: var(--amber-deep); }
+.home-task > svg:first-child {
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-radius: var(--r-md);
+  color: var(--accent-deep);
+  background: color-mix(in srgb, currentColor 10%, var(--surface));
+}
+.home-task:nth-child(2) > svg:first-child { color: light-dark(#7044bf, #bfacff); }
 .home-task:last-child > svg:first-child { color: var(--tomato); }
 .home-task > svg:last-child { width: 16px; height: 16px; color: var(--text-faint); }
 [dir="rtl"] .home-task > svg:last-child { transform: rotate(180deg); }
@@ -155,6 +162,7 @@
   .trae-actions { gap: 3px; }
   .trae-actions .btn { padding-inline: 8px; }
   .home-task { padding: 12px 8px; grid-template-columns: 18px 1fr; gap: 6px; }
+  .home-task > svg:first-child { width: 18px; height: 18px; padding: 0; background: none; }
   .home-task > svg:last-child { display: none; }
   .home-task strong { font-size: var(--fs-sm); }
 }
@@ -168,5 +176,5 @@
   :root[data-window-mode="expanded"] .scroll.home-scroll { padding-block: 8px; gap: 8px; }
   .home-details { padding-block: 0 8px; row-gap: 3px; }
   .home-primary, .trae-installation { padding-block: 7px; }
-  .home-task { padding-block: 10px; }
+  .home-task { padding-block: 6px; }
 }

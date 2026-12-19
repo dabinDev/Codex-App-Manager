@@ -63,27 +63,28 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #131918;
-  --surface: #1c2322;
-  --surface-2: #252e2d;
-  --surface-3: #303b39;
-  --line: #343f3d;
-  --line-2: #52615e;
-  --text: #edf2ef;
-  --text-soft: #bdc9c6;
-  --text-faint: #99aaa7;
-  --accent: #59d4b9;
-  --accent-hover: #78e3cb;
-  --accent-pressed: #44bba3;
-  --accent-deep: #79dfc7;
-  --accent-ink: #092520;
+  --rail-bg: #0c111c;
+  --bg: #10141d;
+  --surface: #191f2b;
+  --surface-2: #202837;
+  --surface-3: #2b3548;
+  --line: #303b4d;
+  --line-2: #495972;
+  --text: #f0f4fd;
+  --text-soft: #c1cce0;
+  --text-faint: #9faec5;
+  --accent: #91b2ff;
+  --accent-hover: #adc7ff;
+  --accent-pressed: #789ff5;
+  --accent-deep: #acc6ff;
+  --accent-ink: #0c2044;
   --tomato: #ff927f;
-  --ring-focus: #58ceba;
-  --success-2: #64af8c;
-  --success-deep: #98c8ae;
-  --amber-deep: #e4bd83;
+  --ring-focus: #93b5ff;
+  --success-2: #6bd5a6;
+  --success-deep: #93deb8;
+  --amber-deep: #edc27e;
   --danger-2: #b83c49;
-  --danger-deep: #efa0a7;
+  --danger-deep: #ffafb9;
   --shadow-1: rgb(12 14 18 / 32%);
   --shadow-2: rgb(12 14 18 / 38%);
   --shadow-3: rgb(12 14 18 / 62%);
@@ -107,27 +108,28 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg: #f3f6f5;
+  --rail-bg: #17233b;
+  --bg: #f4f6fa;
   --surface: #ffffff;
-  --surface-2: #f2f5f4;
-  --surface-3: #e5ecea;
-  --line: #dce4e1;
-  --line-2: #b6c5c1;
-  --text: #1c2928;
-  --text-soft: #4a5c59;
-  --text-faint: #60726f;
-  --accent: #057866;
-  --accent-hover: #006755;
-  --accent-pressed: #035446;
-  --accent-deep: #046855;
+  --surface-2: #f6f8fc;
+  --surface-3: #e9eef6;
+  --line: #e0e5ef;
+  --line-2: #c3cddd;
+  --text: #172237;
+  --text-soft: #42516b;
+  --text-faint: #586780;
+  --accent: #2856cf;
+  --accent-hover: #2049b6;
+  --accent-pressed: #163b9e;
+  --accent-deep: #204bb6;
   --tomato: #c64b37;
   --accent-ink: #ffffff;
-  --ring-focus: #128c7b;
-  --success-2: #248058;
-  --success-deep: #356e54;
-  --amber-deep: #865911;
+  --ring-focus: #3566dd;
+  --success-2: #19724e;
+  --success-deep: #12674a;
+  --amber-deep: #805312;
   --danger-2: #af3242;
-  --danger-deep: #a33142;
+  --danger-deep: #a42a41;
   --shadow-1: rgb(12 14 18 / 12%);
   --shadow-2: rgb(12 14 18 / 16%);
   --shadow-3: rgb(12 14 18 / 26%);
@@ -246,6 +248,15 @@ input {
   display: none;
 }
 :root[data-window-mode="expanded"] .rail {
+  --surface: var(--rail-bg);
+  --surface-2: #2a3955;
+  --line: #ffffff20;
+  --text: #f7f9ff;
+  --text-soft: #d2dbea;
+  --text-faint: #9baecc;
+  --accent-tint: #305ed6;
+  --accent-deep: #ffffff;
+  --ring-focus: #aacaff;
   display: flex;
   flex: 0 0 clamp(178px, 15vw, 218px);
   flex-direction: column;
@@ -289,6 +300,7 @@ input {
 }
 .rail-brand .wordmark {
   color: inherit;
+  font-weight: 650;
   font-size: 15px;
   letter-spacing: 0;
   line-height: 1.3;
@@ -1176,11 +1188,11 @@ input {
   background: var(--accent);
   border-color: transparent;
   color: var(--accent-ink);
-  box-shadow: none;
+  box-shadow: 0 1px 2px var(--shadow-1);
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
-  box-shadow: none;
+  box-shadow: 0 2px 5px var(--shadow-1);
 }
 .btn.primary:active:not(:disabled) {
   background: var(--accent-pressed);
