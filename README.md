@@ -172,7 +172,7 @@ npm run tauri:build    # 本地构建(未签名)
 
 应用名称、图标和内置站点统一维护在
 [`brand.config.json`](brand.config.json)，修改后运行 `npm run brand:sync`。
-字段说明与兼容性边界见 [`docs/branding.md`](docs/branding.md)。
+用 `npm run brand:preview -- rotten-tomato` 或 `npm run brand:preview -- acid-orange` 可预览完整配置。两个版本共享应用身份，安装另一版本可能覆盖已有安装。
 
 ## 边界
 

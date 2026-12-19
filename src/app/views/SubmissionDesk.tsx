@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FileText, History, Mail, Paperclip, Plus, Save, Search, Send, Sparkles, SquarePen, Trash2, Undo2, Users, X } from "lucide-react";
 import { submissionApi, type SubmissionDraft, type SubmissionFile, type SubmissionWorkspace } from "../../services/submission";
+import { submissionBatches } from "../../services/submissionBatches";
 import { acquireNavLock } from "../navLock";
 import { useI18n } from "../i18n";
 import { SubmissionAi, mailAiSource } from "./SubmissionAi";
@@ -153,7 +153,7 @@ export function SubmissionDesk() {
   useEffect(() => {
     let live = true;
     const checkBatch = async () => {
-      const owner = await invoke<string | null>("submission_active_batch");
+      const owner = await submissionBatches.active();
       if (!live) return;
       setRecovery({ status: "ready", batch: owner && !deliveryState.batch ? { batchId: owner, total: 0 } : null });
       if (recoveryAttempt > 0) {
@@ -218,6 +218,7 @@ export function SubmissionDesk() {
   });
   const autoSubject = draft.title.trim() ? [tr("投稿《", "Submission: ") + draft.title.trim() + (zh ? "》" : ""), draft.genre, draft.penName].filter(Boolean).join(" · ") : "";
   const preparePreview = async (saved: SubmissionDraft) => {
+    if (saved.id === null) throw new Error(tr("请先保存草稿。", "Save the draft first."));
     const fresh = await readWorkspace();
     setWorkspace(fresh);
     const byId = new Map(fresh.editors.map((editor) => [editor.id, editor]));
@@ -231,9 +232,9 @@ export function SubmissionDesk() {
         throw new Error(tr("请先在「选择编辑」确认已取得这位编辑的同意：", "Confirm this editor’s permission in Choose editors: ") + editor.name);
       return [id, editor.email];
     });
-    const mailbox = await invoke<{email: string} | null>("submission_mailbox_get");
+    const mailbox = await submissionApi.getMailbox();
     if (!mailbox?.email) throw new Error(tr("请先在「发件邮箱」中设置 SMTP 邮箱。", "Set up an SMTP account in Mailbox first."));
-    setPreview({ draft: saved, recipients, sender: mailbox.email, batchId: await batchId(saved, recipients, mailbox.email),
+    setPreview({ draft: { ...saved, id: saved.id }, recipients, sender: mailbox.email, batchId: await batchId(saved, recipients, mailbox.email),
       warnings: getRecipientWarnings(saved.title, mailbox.email, recipients, fresh.deliveries) });
   };
   const openPreview = () => void act(async () => {
@@ -254,7 +255,7 @@ export function SubmissionDesk() {
     setError("");
     publishBatch({ batchId: preview.batchId, total: preview.recipients.length });
     try {
-      await invoke("submission_send", { draftId: preview.draft.id, revision: preview.draft.revision,
+      await submissionBatches.send({ draftId: preview.draft.id, revision: preview.draft.revision,
         batchId: preview.batchId, expectedRecipients: preview.recipients, expectedSender: preview.sender });
       if (mounted.current && previewRef.current === preview) { setPreview(null); setSection("history"); }
       publishBatch(null);
@@ -266,7 +267,7 @@ export function SubmissionDesk() {
     if (deliveryState.batch || recovery.status !== "ready" || recovery.batch) return;
     publishBatch({ batchId: id, total: workspace.deliveries.filter((item) => item.batchId === id).length });
     try {
-      await invoke("submission_batch_resume", { batchId: id });
+      await submissionBatches.resume(id);
       publishBatch(null);
     } catch (cause) { publishBatch(null, cause instanceof Error ? cause.message : String(cause)); }
   };

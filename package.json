@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "brand:sync": "node scripts/sync-brand-config.mjs",
+    "brand:preview": "node scripts/sync-brand-config.mjs --preview",
     "brand:check": "node scripts/sync-brand-config.mjs --check",
     "dev": "vite",
     "build": "npm run brand:check && tsc --noEmit && vite build && node scripts/check-renderer-entry.mjs",
@@ -12,11 +13,12 @@
     "check": "npm run brand:check && tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
     "test": "vitest run",
-    "test:release": "vitest run scripts/mirror-release.test.mjs scripts/release-workflow.test.mjs",
+    "test:release": "vitest run scripts/mirror-release.test.mjs scripts/release-workflow.test.mjs scripts/release-source.test.mjs",
     "tauri": "node scripts/sync-brand-config.mjs && tauri",
     "tauri:dev": "node scripts/sync-brand-config.mjs && tauri dev",
     "tauri:build": "node scripts/sync-brand-config.mjs && tauri build",
     "windows:distribute": "pwsh -NoProfile -File scripts/build-windows-distributable.ps1",
+    "windows:check-gnullvm": "node scripts/check-gnullvm-bundle.mjs",
     "tauri:build:mac": "node scripts/sync-brand-config.mjs && tauri build && bash scripts/macos-adaptive-icon.sh"
   },
   "dependencies": {

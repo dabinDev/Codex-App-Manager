@@ -36,6 +36,11 @@ jobs:
         run: npm run test --if-present
       - name: Build frontend
         run: npm run build
+      - name: Check website display fonts and rendered images
+        working-directory: website
+        run: |
+          npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+          npm run check:assets
 
   rust:
     name: Rust
@@ -54,6 +59,15 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+      - name: Test Windows distribution safeguards
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Import-Module Pester -MinimumVersion 5.0 -ErrorAction Stop
+          $result = Invoke-Pester -Path ./scripts/tests/build-windows-distributable.Tests.ps1 -PassThru
+          if ($result.Result -ne 'Passed' -or $result.PassedCount -eq 0) {
+            throw 'Windows distribution checks failed or no tests ran.'
+          }
       - run: npm ci
       # tauri-build (frontendDist: ../dist) reads the built frontend at compile
       # time, so produce dist before touching cargo. We deliberately do NOT run

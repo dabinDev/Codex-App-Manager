@@ -5,23 +5,6 @@ manager build or a successful `ChatGPT.exe` launch is not sufficient: the
 bundled Computer Use Node runtime must resolve its scoped modules, and the
 interactive Computer Use path must survive a cold restart.
 
-## Automated package matrix
-
-[`windows-portable-msix-e2e.yml`](../.github/workflows/windows-portable-msix-e2e.yml)
-downloads the current official x64 and ARM64 MSIX assets on native Windows
-runners. For each package it:
-
-1. extracts the portable payload using the production extractor;
-2. verifies `@oai/sky`, `@statsig/client-core`, and
-   `$_StatsigGlobal.js` use their logical `AppxBlockMap.xml` names;
-3. rejects leaked `%40oai`, `%40statsig`, and `%24_StatsigGlobal.js`
-   paths; and
-4. executes the architecture-matched bundled `cua_node\bin\node.exe` and
-   resolves both scoped modules.
-
-The workflow is a required release signal for changes to the portable
-extractor, but it cannot prove interactive WGC, UI Automation, or input.
-
 ## Interactive Windows acceptance
 
 Use an unlocked interactive Windows x64 machine or VM. Windows Server 2022
@@ -48,14 +31,6 @@ first, and fully quit Codex before replacing it.
    Automation, and benign keyboard/mouse input must all succeed.
 7. Fully quit Codex, start it again, and repeat the enumeration plus screenshot
    checks. This cold restart must also pass.
-
-The probe emits JSON containing the resolved `@oai/sky` and
-`@statsig/client-core` paths. Attach that JSON and the manual acceptance result
-to the Draft PR before marking it ready.
-
-The runtime probe reads the install root saved by Codex App Manager. To inspect
-an isolated custom tree instead, pass its exact path after the command, for
-example `validate-portable-runtime D:\Codex`.
 
 ## Disposable-VM full lifecycle
 

@@ -1,0 +1,12 @@
+{
+  "acid-orange": {
+    "ProductName": "酸橘子安装器",
+    "ServiceName": "token.cylonai.cn · OpenAI",
+    "ServiceUrl": "https://token.cylonai.cn"
+  },
+  "rotten-tomato": {
+    "ProductName": "烂番茄安装器",
+    "ServiceName": "tomato.beinai.cc · OpenAI",
+    "ServiceUrl": "https://tomato.beinai.cc"
+  }
+}

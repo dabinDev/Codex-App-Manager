@@ -80,6 +80,11 @@ export const IDLE_MANAGER_UPDATE_SNAPSHOT: ManagerUpdateSnapshot = {
   updatedAtMs: 0,
 };
 
+export interface LegacyAppearancePreview {
+  configPath: string;
+  fields: { key: string; current: string | null; original: string | null }[];
+}
+
 export interface FrontendErrorPayload {
   kind: string;
   message: string;
@@ -897,6 +902,7 @@ function desktopRequired(): Promise<never> {
 }
 
 export const managerApi = {
+  legacyAppearancePreview: () => invoke<LegacyAppearancePreview | null>("legacy_appearance_preview"),
   async desktopProductInstalled(product: "workbuddy" | "antigravity" | "antigravity-ide"): Promise<boolean> {
     if (!hasTauriRuntime()) return desktopRequired();
     const installed = await invoke<unknown>("desktop_product_installed", { product });

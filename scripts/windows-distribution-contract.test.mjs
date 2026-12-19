@@ -1,9 +1,12 @@
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 const repoRoot = join(import.meta.dirname, "..");
+const hasPwsh = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"]).status === 0;
 
 describe("signed Windows distribution contract", () => {
   it("exposes only the fail-closed delivery script as the distribution command", async () => {
@@ -61,11 +64,34 @@ describe("signed Windows distribution contract", () => {
     expect(verifyScript).not.toContain('-notlike "*$ExpectedSubject*"');
   });
 
-  it("documents the certificate blocker without recommending trust bypasses", async () => {
-    const docs = await readFile(join(repoRoot, "docs", "windows-signing.md"), "utf8");
-    expect(docs).toContain("windows:distribute");
-    expect(docs).toContain("Smart App Control");
-    expect(docs).toContain("must not be disabled");
-    expect(docs).toContain("self-signed root");
+  it.skipIf(!hasPwsh).each([
+    ["", "CN=Fixture", /certificate is required/],
+    ["fixture", "", /publisher identity is required/],
+  ])("refuses incomplete signing credentials before touching delivery (%s, %s)", async (cert, publisher, reason) => {
+    const dir = await mkdtemp(join(tmpdir(), "distribution-preflight-"));
+    try {
+      const existing = join(dir, "previous.exe");
+      await writeFile(existing, "known-good");
+      const result = spawnSync("pwsh", [
+        "-NoProfile", "-NonInteractive", "-File", join(repoRoot, "scripts/build-windows-distributable.ps1"),
+        "-Brand", "rotten-tomato", "-Worktree", join(dir, "missing"),
+        "-ExpectedCommit", "0".repeat(40), "-DeliveryDirectory", dir,
+      ], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          WINDOWS_CERTIFICATE: cert,
+          WINDOWS_CERTIFICATE_PASSWORD: "",
+          WINDOWS_EXPECTED_PUBLISHER: publisher,
+          NO_COLOR: "1",
+        },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(reason);
+      expect(await readdir(dir)).toEqual(["previous.exe"]);
+      expect(await readFile(existing, "utf8")).toBe("known-good");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

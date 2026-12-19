@@ -6,20 +6,6 @@
 - [Codex App Manager](https://github.com/Wangnov/Codex-App-Manager)：安装、增量更新、卸载与换肤的桌面管理器
 - [awesome-codex-skins](https://github.com/Wangnov/awesome-codex-skins)：`.codexskin` 标准、皮肤画廊与制作流水线
 
-## 结构
-
-| 路径 | 作用 |
-|---|---|
-| `site/render.mjs` | 页面模板。构建期把 `index.html`（中文，`/`）、`en/index.html`（英文，`/en/`）、`404.html` 渲染成完整静态 HTML |
-| `site/locales/{zh,en}.mjs` | 文案唯一来源，可含少量受信任的内联 HTML |
-| `site/config.mjs` | 首屏轮播皮肤、下载直链、仓库链接、安装命令等与语言无关的事实 |
-| `site/data/site.json` | 构建期数据快照（镜像最新版本与哈希、Manager 版本、Star 数、下载量、皮肤目录） |
-| `site/manifest.mjs` | 镜像 `release-manifest.json` 的摘要逻辑，构建脚本与 Worker 共用 |
-| `src/main.ts`、`src/styles/` | 浏览器端增强：导航、实时数据、平台识别、首屏换肤、画廊筛选与弹窗、下载分页、复制按钮 |
-| `worker/index.js` | 站点 Worker，只处理 `/api/*`；`/api/status.json` 从 R2 读取最新版本信息 |
-| `public/_headers` | 安全头与缓存策略，构建后由 `scripts/finalize-headers.mjs` 写入内联脚本哈希 |
-
-页面在没有 JavaScript 时也完整可读；实时数据拿不到时保留构建期快照。
 
 ## 开发
 
@@ -46,18 +32,9 @@ node scripts/readme-banner.mjs   # 用官网素材重新生成仓库 README 横�
 - `logo-mirror.png`：codex-app-mirror 仓库的 `assets/logo.png`。
 - `fonts-src/SourceHanSansCN-{Heavy,Bold}.otf`：思源黑体（OFL）。Mona Sans 与 Monaspace Neon 来自 Fontsource 开发依赖。
 
-改了文案后重跑 `npm run fonts`：中文标题字体按实际用字子集化，缺字会回退到系统字体。
 
 ## 部署
 
 ```bash
 npm run deploy     # = npm run build && npx wrangler@4 deploy
 ```
-
-zone 路由按最长匹配分流，互不抢路：
-
-- `/manager/*` → 本仓库 `cloudflare/manager-download-router`
-- `/latest/*`、`/stats/*` → codex-app-mirror 的 download-router
-- `/*` → 本站（静态资源优先，只有 `/api/*` 进入 Worker；未知路径返回 `404.html`）
-
-Worker 绑定了 `codex-app-mirror` 与 `codex-app-manager` 两个 R2 桶，只做读取，响应在边缘缓存 5 分钟。

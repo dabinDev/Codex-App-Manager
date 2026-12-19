@@ -1,17 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, type FormEvent } from "react";
+import { submissionApi, type SubmissionMailboxSettings } from "../../services/submission";
 import { useI18n } from "../i18n";
 import "./submissionMailbox.css";
-
-export interface SubmissionMailboxSettings {
-  email: string;
-  fromName: string;
-  host: string;
-  port: number;
-  username: string;
-  security: "tls" | "starttls";
-  intervalSeconds: number;
-}
 
 const initial: SubmissionMailboxSettings = {
   email: "", fromName: "", host: "", port: 465, username: "", security: "tls", intervalSeconds: 2,
@@ -67,7 +57,7 @@ export function SubmissionMailbox() {
   });
   useEffect(() => {
     let active = true;
-    invoke<SubmissionMailboxSettings | null>("submission_mailbox_get").then(value => {
+    submissionApi.getMailbox().then(value => {
       if (!active) return;
       setSaved(value);
       setForm(value ?? initial);
@@ -92,7 +82,7 @@ export function SubmissionMailbox() {
   function save(event: FormEvent) {
     event.preventDefault();
     void act(async () => {
-      const account = await invoke<SubmissionMailboxSettings>("submission_mailbox_save", { settings: form, password: password || null });
+      const account = await submissionApi.saveMailbox(form, password || null);
       setSaved(account);
       setForm(account);
       setPassword("");
@@ -156,7 +146,7 @@ export function SubmissionMailbox() {
           setAutomaticHost(!saved?.host || providers.some(p => p.domain === saved.email.split("@")[1]?.toLowerCase() &&
             p.host === saved.host && saved.port === 465 && saved.security === "tls"));
         }}>{zh ? "撤销更改" : "Undo changes"}</button>}
-        <button className="btn ghost" type="button" disabled={loading || busy || changed} onClick={() => void act(async () => { await invoke("submission_mailbox_test"); setNotice(words.ok); })}>{words.test}</button>
+        <button className="btn ghost" type="button" disabled={loading || busy || changed} onClick={() => void act(async () => { await submissionApi.testMailbox(); setNotice(words.ok); })}>{words.test}</button>
         {saved && <button className="btn ghost" type="button" disabled={busy || changed} onClick={() => { setConfirmSelf(true); setRemoval(false); }}>{zh ? "给自己发测试邮件" : "Send myself a test email"}</button>}
         {saved && !removal && <button className="btn ghost" type="button" disabled={busy} onClick={() => { setRemoval(true); setConfirmSelf(false); }}>{words.remove}</button>}
       </div>
@@ -165,12 +155,12 @@ export function SubmissionMailbox() {
       <button className="btn ghost" disabled={busy} onClick={() => setConfirmSelf(false)}>{words.cancel}</button>
       <button className="btn primary" disabled={busy} onClick={() => void act(async () => {
         setConfirmSelf(false);
-        await invoke("submission_mailbox_send_self_test", { expectedSender: saved.email });
+        await submissionApi.sendSelfTest(saved.email);
         setNotice(zh ? "发件服务器已接受测试邮件，请检查本人的收件箱和垃圾邮件。" : "The SMTP server accepted the test message. Check your inbox and spam folder.");
       })}>{zh ? "确认试发" : "Confirm test email"}</button></div>}
     {removal && <div className="sub-actions"><span>{words.removal}</span><button className="btn ghost" disabled={busy} onClick={() => setRemoval(false)}>{words.cancel}</button>
       <button className="btn ghost" disabled={busy} onClick={() => void act(async () => {
-        await invoke("submission_mailbox_clear"); setSaved(null); setForm(initial); setAutomaticHost(true); setPassword(""); setRemoval(false); setNotice(words.removed);
+        await submissionApi.clearMailbox(); setSaved(null); setForm(initial); setAutomaticHost(true); setPassword(""); setRemoval(false); setNotice(words.removed);
       })}>{words.confirm}</button></div>}
     {error && <p role="alert">{error}</p>}
     {(busy || loading || notice) && <p role="status">{busy || loading ? words.wait : notice}</p>}

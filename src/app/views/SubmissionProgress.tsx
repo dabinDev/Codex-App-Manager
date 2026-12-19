@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { type SubmissionDelivery } from "../../services/submission";
 import { submissionBatches } from "../../services/submissionBatches";
@@ -18,7 +17,7 @@ export function SubmissionProgress({ batchId, total, onFinished }: { batchId: st
       if (!alive) return;
       let owner: string | null;
       try {
-        owner = await invoke<string | null>("submission_active_batch");
+        owner = await submissionBatches.active();
       } catch {
         if (!alive) return;
         setRegistered(false);
@@ -34,7 +33,7 @@ export function SubmissionProgress({ batchId, total, onFinished }: { batchId: st
       }
       if (owner === batchId) {
         try {
-          const records = await invoke<SubmissionDelivery[]>("submission_batch_progress", { batchId });
+          const records = await submissionBatches.progress(batchId);
           if (!alive) return;
           setRows(records);
           setRefreshFailed(false);

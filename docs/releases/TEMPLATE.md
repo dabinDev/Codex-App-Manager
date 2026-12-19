@@ -1,17 +1,3 @@
-<!--
-  Release-notes template. Copy to docs/releases/v<X.Y.Z>.md inside the
-  version-bump PR; the unprivileged tag signal asks the default-branch
-  release.yml to pick it up by tag name
-  (and appends GitHub's auto-generated "What's Changed" + Full Changelog).
-  If the file is missing the workflow falls back to a minimal install table,
-  so a release is never published with an empty body.
-
-  Style (融合 Deck 的双语成对行 + 我们自己的分发重点):
-  - zh 在前,en 紧随成对出现;不堆营销词,写用户可感知的变化。
-  - 要点 3-6 条;patch 版可以只有「修复」一组。
-  - 不要写未核实的渠道/数字;镜像直链恒指向最新版,历史版本读者请用页面下方 Assets。
--->
-
 <p align="center">
   <a href="https://codexapp.agentsmirror.com">
     <img src="https://raw.githubusercontent.com/Wangnov/Codex-App-Manager/main/assets/banner.svg" alt="Codex App Manager" width="100%">
@@ -33,8 +19,8 @@
 
 ## 📦 安装与升级 · Install & Upgrade
 
-**已经安装?** 打开应用即可收到本次更新——macOS 只下载版本间的增量,校验失败自动回滚。
-**Already installed?** The app offers this update in-app — macOS pulls only the delta, with automatic rollback.
+**升级** 请下载与当前系统和处理器匹配的安装包。
+**Upgrading** Download the installer for your operating system and processor.
 
 | 平台 · Platform | 下载 · Download(国内直连 · China-reachable) |
 | --- | --- |

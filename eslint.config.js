@@ -71,6 +71,28 @@ export default tseslint.config(
     },
   },
   {
+    files: ["src/app/**/*.{js,jsx,ts,tsx}"],
+    rules: {
+      "no-restricted-imports": ["error", {
+        paths: [
+          {
+            name: "@tauri-apps/api/core",
+            importNames: ["invoke"],
+            message: "Call a typed command in src/services instead.",
+          },
+          {
+            name: "@tauri-apps/plugin-updater",
+            message: "Use the manager update service so the brand policy is respected.",
+          },
+        ],
+      }],
+      "no-restricted-syntax": ["error", {
+        selector: 'ImportExpression[source.value="@tauri-apps/api/core"], ImportExpression[source.value="@tauri-apps/plugin-updater"]',
+        message: "Keep dynamic command and updater imports in src/services. Import isTauri by name.",
+      }],
+    },
+  },
+  {
     // The setup file's triple-slash type reference is intentional (it pulls in
     // the jest-dom matcher types globally); an import wouldn't register them.
     files: ["vitest.setup.ts"],

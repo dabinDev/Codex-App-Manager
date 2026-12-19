@@ -1,13 +1,12 @@
 import { Mail, Paperclip, Send } from "lucide-react";
 import { useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import type { SubmissionDraft, SubmissionEditor } from "../../services/submission";
+import { submissionApi, type SubmissionDraft, type SubmissionEditor } from "../../services/submission";
 import type { RecipientWarning } from "../../services/submissionWarnings";
 import { useI18n } from "../i18n";
 import "./submissionPreview.css";
 
 export interface MailPreview {
-  draft: SubmissionDraft;
+  draft: SubmissionDraft & { id: number };
   recipients: [number, string][];
   warnings: RecipientWarning[];
   sender: string;
@@ -33,8 +32,8 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
     setConfirmTest(false);
     setTestResult("");
     try {
-      await invoke("submission_mailbox_send_self_test", {
-        expectedSender: preview.sender, draftId: preview.draft.id, revision: preview.draft.revision,
+      await submissionApi.sendSelfTest(preview.sender, {
+        draftId: preview.draft.id, revision: preview.draft.revision,
       });
       setTestResult(t("发件服务器已接受试发邮件，请查看自己的收件箱。", "Test accepted. Check your inbox."));
     } catch (cause) { setTestResult(cause instanceof Error ? cause.message : String(cause)); }

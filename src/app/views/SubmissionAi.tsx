@@ -1,19 +1,16 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Feather, X } from "lucide-react";
 import { errorCode, errorMessage, managerApi } from "../../services/managerApi";
-import type { SubmissionDraft } from "../../services/submission";
+import {
+  submissionApi, type SubmissionDraft, type SubmissionAiTask as Task, type SubmissionAiRoute as Route,
+  type SubmissionAiResult as Result, type SubmissionAiSource as Source,
+} from "../../services/submission";
 import { useI18n } from "../i18n";
 import { getFocusable } from "../useFocusTrap";
 import { Sheet } from "../Sheet";
 import "./submissionAi.css";
 
-type Task = "email" | "polish" | "intro" | "check";
-type Route = { serviceOrigin: string; keyId: number | null; groupName: string; models: string[]; groups: {id: number; name: string}[] };
-type Result = { archiveFailed: boolean; text: string; checklist: string[]; nextSteps: string[] };
-type SourceField = "title" | "genre" | "penName" | "subject" | "authorIntro" | "novelIntro" | "body";
-type Source = Pick<SubmissionDraft, SourceField>;
 const englishErrors: Record<string,string> = {
   orange_signed_out: "Sign in under API configuration, then reopen the writing assistant.",
   orange_invalid_credentials: "Sign in again under API configuration, then reopen the assistant.",
@@ -111,7 +108,7 @@ export function SubmissionAi({ source, onClose, onApply }: {
   useEffect(() => {
     let active = true;
     setError("");
-    void invoke<Route>("submission_ai_route", {createKey:false,groupId:null}).then(next => {
+    void submissionApi.aiRoute().then(next => {
       if (active) setAccount(next);
     }, cause => { if (active) setError(assistantError(cause,zh)); });
     return () => { active = false; };
@@ -119,7 +116,7 @@ export function SubmissionAi({ source, onClose, onApply }: {
   const create = async () => {
     setPending("create"); setError("");
     try {
-      setAccount(await invoke<Route>("submission_ai_route", { createKey:true, groupId:Number(group) }));
+      setAccount(await submissionApi.createAiKey(Number(group)));
     } catch (cause) { setError(assistantError(cause,zh)); }
     finally { setPending(null); }
   };
@@ -127,7 +124,7 @@ export function SubmissionAi({ source, onClose, onApply }: {
     if (!route?.keyId || !route.serviceOrigin || !model || pending) return;
     setPending("generate"); setError("");
     try {
-      const next = await invoke<Result>("submission_ai_generate", {keyId:route.keyId, model, task, source});
+      const next = await submissionApi.generate(route.keyId, model, task, source);
       if (!next.text.trim() && (task !== "check" || !next.checklist.length && !next.nextSteps.length))
         throw new Error(t("模型未返回可用内容，请重试。","The model returned an empty result. Try again."));
       setCopyStatus("idle");

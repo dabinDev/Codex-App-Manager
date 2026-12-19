@@ -1,10 +1,10 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
 import { LegacyAppearanceRecovery } from "./LegacyAppearanceRecovery";
 
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: vi.fn() }));
+const invoke = vi.hoisted(() => vi.fn<typeof import("@tauri-apps/api/core").invoke>());
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke }));
 vi.mock("../i18n", () => ({ useI18n: () => ({ lang: "zh" }) }));
 
 it("distinguishes a read failure from a missing backup and copies only the chosen field", async () => {

@@ -1,9 +1,8 @@
 //! Contract fixtures: real appcast feeds fetched from the live mirror
 //! (`https://codexapp.agentsmirror.com/latest/appcast.xml` for arm64 and
 //! `.../latest/appcast-x64.xml` for the Intel channel), captured on
-//! 2026-09-28. See `docs/contracts/release-manifest/README.md` for how and
-//! why these were vendored, and `.github/workflows/mirror-contract.yml` for
-//! the CI job that re-fetches the live feeds and checks for drift.
+//! 2026-09-28. The CI job in `.github/workflows/mirror-contract.yml`
+//! re-fetches the live feeds and checks for drift.
 //!
 //! `tests/parse_and_plan.rs` already covers `fixtures/appcast.xml` (a
 //! hand-assembled arm64 sample exercising delta selection edge cases). This

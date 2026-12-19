@@ -55,21 +55,17 @@ if ([string]::IsNullOrWhiteSpace($ExpectedPublisher)) {
 }
 
 $worktreePath = (Resolve-Path -LiteralPath $Worktree -ErrorAction Stop).Path
-Assert-IsolatedGitWorktree -WorktreePath $worktreePath
-$head = (& git -C $worktreePath rev-parse HEAD).Trim()
-Assert-LastExit "preflight" "read worktree HEAD"
-if ($head -ne $ExpectedCommit) {
-    Fail-Distribution "preflight" "worktree HEAD '$head' does not equal requested commit '$ExpectedCommit'" $worktreePath
-}
+Assert-IsolatedGitWorktree -WorktreePath $worktreePath -ExpectedCommit $ExpectedCommit
 
 $allowedDirty = @("brand.config.json", "src-tauri/tauri.conf.json")
 $dirty = @(& git -C $worktreePath status --porcelain=v1 | ForEach-Object { $_.Substring(3).Replace("\", "/") })
+Assert-LastExit "preflight" "inspect worktree changes"
 $unexpectedDirty = @($dirty | Where-Object { $_ -and $_ -notin $allowedDirty })
 if ($unexpectedDirty.Count -gt 0) {
     Fail-Distribution "preflight" "worktree has unrelated changes: $($unexpectedDirty -join ', ')" $worktreePath
 }
 
-Push-Location $worktreePath
+Push-Location -LiteralPath $worktreePath -ErrorAction Stop
 try {
     & npm.cmd run brand:sync
     Assert-LastExit "brand-sync" "brand synchronization"
@@ -91,7 +87,7 @@ try {
         ConvertFrom-Json
     $version = [string]$package.version
     $rustTarget = "x86_64-pc-windows-msvc"
-    $targetRoot = Join-Path $worktreePath "src-tauri\target\$rustTarget\release"
+    $targetRoot = Get-DistributionTargetRoot -WorktreePath $worktreePath -RustTarget $rustTarget
     $buildStarted = [DateTime]::UtcNow.AddSeconds(-2)
     & npm.cmd run tauri -- build --no-bundle --target $rustTarget --features tauri/custom-protocol
     Assert-LastExit "build" "Tauri production binary build"
@@ -158,10 +154,8 @@ try {
     }
     $installer = $installers[0]
     $installerInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($installer.FullName)
-    if ($installerInfo.ProductName -cne $expectedBrand.ProductName -or
-        $installerInfo.ProductVersion -notlike "$version*") {
-        Fail-Distribution "sign-verify" "installer product name or version does not match the approved build" $installer.FullName
-    }
+    Assert-DistributionInstallerVersion -InstallerInfo $installerInfo `
+        -ProductName $expectedBrand.ProductName -Version $version
 
     & (Join-Path $scriptRoot "sign-windows-authenticode.ps1") -Path $installer.FullName `
         -Mode required -CertificateBase64 $CertificateBase64 `

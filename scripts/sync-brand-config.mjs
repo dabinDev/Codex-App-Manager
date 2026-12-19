@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deriveTauri, prepareBrand } from "./prepare-brand.mjs";
 
 import {
   validateAssetFile,
@@ -83,24 +84,25 @@ for (const assetPath of assetPaths) {
   await validateAssetFile(repoRoot, assetPath);
 }
 
-const tauri = await readJson(tauriPath);
-tauri.productName = brand.productName;
-for (const window of tauri.app?.windows ?? []) {
-  window.title = brand.productName;
-}
-tauri.bundle.icon = bundleIcons;
-tauri.bundle.windows.nsis.installerIcon = brand.icons.windowsInstaller;
-tauri.plugins.updater.endpoints = brand.sites.updater;
-
-const expected = `${JSON.stringify(tauri, null, 2)}\n`;
-const current = await readFile(tauriPath, "utf8");
-if (current === expected) {
-  console.log("Brand-derived Tauri configuration is current.");
-} else if (checkOnly) {
-  throw new Error(
-    `${relative(repoRoot, tauriPath)} is out of sync; run npm run brand:sync`,
-  );
+const config = await readJson(tauriPath);
+if (process.argv[2] === "--preview") {
+  const preview = prepareBrand(brand, config, process.argv[3]);
+  process.stdout.write(JSON.stringify(preview, null, 2) + "\n");
 } else {
-  await writeFile(tauriPath, expected);
-  console.log(`Updated ${relative(repoRoot, tauriPath)} from brand.config.json.`);
+  await syncTauri(deriveTauri(brand, config));
+}
+
+async function syncTauri(tauri) {
+  const expected = `${JSON.stringify(tauri, null, 2)}\n`;
+  const current = await readFile(tauriPath, "utf8");
+  if (current === expected) {
+    console.log("Brand-derived Tauri configuration is current.");
+  } else if (checkOnly) {
+    throw new Error(
+      `${relative(repoRoot, tauriPath)} is out of sync; run npm run brand:sync`,
+    );
+  } else {
+    await writeFile(tauriPath, expected);
+    console.log(`Updated ${relative(repoRoot, tauriPath)} from brand.config.json.`);
+  }
 }

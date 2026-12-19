@@ -26,7 +26,46 @@ export interface SubmissionDelivery {
 }
 export interface SubmissionWorkspace { drafts: SubmissionDraft[]; editors: SubmissionEditor[]; deliveries: SubmissionDelivery[] }
 
+export interface SubmissionMailboxSettings {
+  email: string;
+  fromName: string;
+  host: string;
+  port: number;
+  username: string;
+  security: "tls" | "starttls";
+  intervalSeconds: number;
+}
+
+export type SubmissionAiTask = "email" | "polish" | "intro" | "check";
+export type SubmissionAiSource = Pick<SubmissionDraft,
+  "title" | "genre" | "penName" | "subject" | "authorIntro" | "novelIntro" | "body"
+>;
+export interface SubmissionAiRoute {
+  serviceOrigin: string;
+  keyId: number | null;
+  groupName: string;
+  models: string[];
+  groups: { id: number; name: string }[];
+}
+export interface SubmissionAiResult {
+  archiveFailed: boolean;
+  text: string;
+  checklist: string[];
+  nextSteps: string[];
+}
+
 export const submissionApi = {
+  aiRoute: () => invoke<SubmissionAiRoute>("submission_ai_route", { createKey: false, groupId: null }),
+  createAiKey: (groupId: number) => invoke<SubmissionAiRoute>("submission_ai_route", { createKey: true, groupId }),
+  generate: (keyId: number, model: string, task: SubmissionAiTask, source: SubmissionAiSource) =>
+    invoke<SubmissionAiResult>("submission_ai_generate", { keyId, model, task, source }),
+  getMailbox: () => invoke<SubmissionMailboxSettings | null>("submission_mailbox_get"),
+  saveMailbox: (settings: SubmissionMailboxSettings, password: string | null) =>
+    invoke<SubmissionMailboxSettings>("submission_mailbox_save", { settings, password }),
+  testMailbox: () => invoke<void>("submission_mailbox_test"),
+  clearMailbox: () => invoke<void>("submission_mailbox_clear"),
+  sendSelfTest: (expectedSender: string, draft?: { draftId: number; revision: number }) =>
+    invoke<void>("submission_mailbox_send_self_test", { expectedSender, ...draft }),
   workspace: () => invoke<SubmissionWorkspace>("submission_workspace"),
   directoryPreview: () => invoke<DirectoryPreview>("submission_directory_preview"),
   directoryApply: (token: string, sourceIds: number[]) => invoke<{applied: number}>("submission_directory_apply", { token, sourceIds }),

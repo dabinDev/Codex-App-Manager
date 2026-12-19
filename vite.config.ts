@@ -2,7 +2,7 @@ import react from "@vitejs/plugin-react";
 import { loadEnv } from "vite";
 import { configDefaults, defineConfig } from "vitest/config";
 
-import pkg from "./package.json";
+import pkg from "./package.json" with { type: "json" };
 
 export default defineConfig(({ mode }) => {
   const fileEnv = loadEnv(mode, process.cwd(), "BRAND_");
@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
     },
     clearScreen: false,
     test: {
-      exclude: [...configDefaults.exclude, ".claude/**"],
+      exclude: [...configDefaults.exclude, ".claude/**", "target/**", "src-tauri/target/**"],
       css: true,
       environment: "jsdom",
       environmentOptions: {

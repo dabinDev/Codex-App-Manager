@@ -1,11 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
 import { I18nProvider } from "../i18n";
 import { SubmissionMailbox } from "./SubmissionMailbox";
 
-vi.mock("@tauri-apps/api/core", async (actual) => ({ ...await actual<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn() }));
+const invoke = vi.hoisted(() => vi.fn<typeof import("@tauri-apps/api/core").invoke>());
+vi.mock("@tauri-apps/api/core", async (actual) => ({ ...await actual<typeof import("@tauri-apps/api/core")>(), invoke }));
 
 beforeEach(() => {
   vi.resetAllMocks();

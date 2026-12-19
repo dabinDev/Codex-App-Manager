@@ -1,14 +1,14 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
 import { I18nProvider } from "../i18n";
 import { navLocked } from "../navLock";
 import { submissionApi, type SubmissionDraft, type SubmissionEditor } from "../../services/submission";
 import { SubmissionDesk } from "./SubmissionDesk";
 import { emptySubmissionDraft } from "./useSubmissionDraft";
 
-vi.mock("@tauri-apps/api/core", async (actual) => ({ ...await actual<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn() }));
+const invoke = vi.hoisted(() => vi.fn<typeof import("@tauri-apps/api/core").invoke>());
+vi.mock("@tauri-apps/api/core", async (actual) => ({ ...await actual<typeof import("@tauri-apps/api/core")>(), invoke }));
 vi.mock("../../services/submission", async (actual) => {
   const api = await actual<typeof import("../../services/submission")>();
   return { ...api, submissionApi: { ...api.submissionApi, workspace: vi.fn(), saveDraft: vi.fn() } };

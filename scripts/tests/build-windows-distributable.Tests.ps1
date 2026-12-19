@@ -1,10 +1,8 @@
-$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$scriptPath = Join-Path $repoRoot "scripts\build-windows-distributable.ps1"
-$libraryPath = Join-Path $repoRoot "scripts\windows-distribution-lib.ps1"
-
 Describe "Signed Windows distribution" {
     BeforeEach {
-        . $libraryPath
+        $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+        $scriptPath = Join-Path $repoRoot "scripts\build-windows-distributable.ps1"
+        . (Join-Path $repoRoot "scripts\windows-distribution-lib.ps1")
     }
 
     It "leaves existing delivery files untouched when the certificate is missing" {
@@ -15,10 +13,10 @@ Describe "Signed Windows distribution" {
 
         { & $scriptPath -Brand acid-orange -Worktree $repoRoot `
             -ExpectedCommit (git -C $repoRoot rev-parse HEAD) `
-            -DeliveryDirectory $delivery -CertificateBase64 "" } | Should Throw
+            -DeliveryDirectory $delivery -CertificateBase64 "" } | Should -Throw "*certificate is required*"
 
-        (Get-Content -LiteralPath $existing -Raw) | Should Be "old-installer"
-        @(Get-ChildItem -LiteralPath $delivery).Count | Should Be 1
+        (Get-Content -LiteralPath $existing -Raw) | Should -Be "old-installer"
+        @(Get-ChildItem -LiteralPath $delivery).Count | Should -Be 1
     }
 
     It "requires an explicit publisher identity before touching the worktree" {
@@ -34,22 +32,74 @@ Describe "Signed Windows distribution" {
             $message = $_.Exception.Message
         }
 
-        $message | Should Match "publisher.*required"
+        $message | Should -Match "publisher.*required"
     }
 
-    It "rejects the primary worktree before brand synchronization" {
-        $message = ""
-        try {
-            & $scriptPath -Brand acid-orange -Worktree $repoRoot `
-                -ExpectedCommit (git -C $repoRoot rev-parse HEAD) `
-                -DeliveryDirectory $TestDrive -CertificateBase64 "not-a-real-certificate" `
-                -ExpectedPublisher "CN=Expected Publisher"
-        }
-        catch {
-            $message = $_.Exception.Message
-        }
+    It "only accepts a linked non-main root at the supplied origin/main commit" {
+        # Share objects read-only. All refs and worktree registrations belong to this fixture.
+        $primary = Join-Path $TestDrive "primary"
+        $linked = Join-Path $TestDrive "linked"
+        git clone --quiet --shared --no-checkout $repoRoot $primary
+        $LASTEXITCODE | Should -Be 0
+        $commit = git -C $primary rev-parse HEAD
+        git -C $primary update-ref refs/remotes/origin/main $commit
+        git -C $primary worktree add --quiet --no-checkout --detach $linked $commit
+        $LASTEXITCODE | Should -Be 0
 
-        $message | Should Match "isolated.*worktree"
+        $arguments = @{
+            Brand = "acid-orange"
+            ExpectedCommit = $commit
+            DeliveryDirectory = $TestDrive
+            CertificateBase64 = "fixture"
+            ExpectedPublisher = "CN=Expected Publisher"
+        }
+        { & $scriptPath -Worktree $primary @arguments } | Should -Throw "*primary worktree*"
+        Assert-IsolatedGitWorktree $linked $commit
+        { Assert-IsolatedGitWorktree $linked $commit.Substring(0, 8) } | Should -Throw "*HEAD*"
+        $subdirectory = New-Item -ItemType Directory -Path (Join-Path $linked "nested")
+        { Assert-IsolatedGitWorktree $subdirectory.FullName $commit } | Should -Throw "*root*"
+
+        # A different object ID is available even in CI's single-commit checkout.
+        git -C $primary update-ref refs/remotes/origin/main 'HEAD^{tree}'
+        $LASTEXITCODE | Should -Be 0
+        { & $scriptPath -Worktree $linked @arguments } | Should -Throw "*origin/main*"
+        git -C $primary update-ref -d refs/remotes/origin/main
+        { & $scriptPath -Worktree $linked @arguments } | Should -Throw "*origin/main*"
+        git -C $primary update-ref refs/remotes/origin/main $commit
+        git -C $primary update-ref refs/heads/main $commit
+        git -C $linked symbolic-ref HEAD refs/heads/main
+        { & $scriptPath -Worktree $linked @arguments } | Should -Throw "*main branch*"
+    }
+
+    It "locates the workspace release directory including a custom Cargo target" {
+        $previousTarget = $env:CARGO_TARGET_DIR
+        try {
+            $env:CARGO_TARGET_DIR = $null
+            $target = "x86_64-pc-windows-msvc"
+            Get-DistributionTargetRoot $repoRoot $target |
+                Should -Be (Join-Path $repoRoot "target/$target/release")
+            $env:CARGO_TARGET_DIR = Join-Path $TestDrive "custom target"
+            Get-DistributionTargetRoot $repoRoot $target |
+                Should -Be (Join-Path $env:CARGO_TARGET_DIR "$target/release")
+            $env:CARGO_TARGET_DIR = "../shared-target"
+            Get-DistributionTargetRoot $repoRoot $target |
+                Should -Be (Join-Path $repoRoot "shared-target/$target/release")
+        }
+        finally {
+            $env:CARGO_TARGET_DIR = $previousTarget
+        }
+    }
+
+    It "rejects version prefixes or differing NSIS file and product versions" {
+        $info = [pscustomobject]@{ ProductName = "Brand"; ProductVersion = "0.5.2"; FileVersion = "0.5.2" }
+        Assert-DistributionInstallerVersion $info "Brand" "0.5.2"
+        $info.ProductVersion = "0.5.24"
+        { Assert-DistributionInstallerVersion $info "Brand" "0.5.2" } | Should -Throw "*version*"
+        $info.ProductVersion = "0.5.2"
+        $info.FileVersion = "0.5.2-rc.1"
+        { Assert-DistributionInstallerVersion $info "Brand" "0.5.2" } | Should -Throw "*version*"
+        $info.FileVersion = "0.5.2"
+        { Assert-DistributionInstallerVersion $info "Other Brand" "0.5.2" } | Should -Throw "*product name*"
     }
 
     It "rejects forbidden Tauri identity changes in a brand delta" {
@@ -67,7 +117,7 @@ Describe "Signed Windows distribution" {
         catch {
             $message = $_.Exception.Message
         }
-        $message | Should Match "tauri.conf.json.*approved brand delta"
+        $message | Should -Match "tauri.conf.json.*approved brand delta"
     }
 
     It "archives and delivers identical bytes after backing up an existing file" {
@@ -85,10 +135,10 @@ Describe "Signed Windows distribution" {
         $result = Publish-VerifiedDelivery -ArchivePath $archive -DeliveryPath $delivery `
             -ExpectedHash $expectedHash
 
-        (Get-Sha256 -Path $archive) | Should Be $expectedHash
-        (Get-Sha256 -Path $delivery) | Should Be $expectedHash
-        $result.BackupPath | Should Exist
-        (Get-Content -LiteralPath $result.BackupPath -Raw) | Should Be "old-installer"
+        (Get-Sha256 -Path $archive) | Should -Be $expectedHash
+        (Get-Sha256 -Path $delivery) | Should -Be $expectedHash
+        $result.BackupPath | Should -Exist
+        (Get-Content -LiteralPath $result.BackupPath -Raw) | Should -Be "old-installer"
     }
 
     It "preserves the old delivery when archived bytes no longer match" {
@@ -105,11 +155,11 @@ Describe "Signed Windows distribution" {
         Set-Content -LiteralPath $archive -Value "tampered" -NoNewline
 
         { Publish-VerifiedDelivery -ArchivePath $archive -DeliveryPath $delivery `
-            -ExpectedHash $expectedHash } | Should Throw
+            -ExpectedHash $expectedHash } | Should -Throw "*archive SHA-256 changed*"
 
-        (Get-Content -LiteralPath $delivery -Raw) | Should Be "old-installer"
+        (Get-Content -LiteralPath $delivery -Raw) | Should -Be "old-installer"
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $delivery) -Filter "*.bak-*").Count |
-            Should Be 0
+            Should -Be 0
     }
 
     It "atomically restores the old delivery after post-replace corruption" {
@@ -134,10 +184,10 @@ Describe "Signed Windows distribution" {
             $message = $_.Exception.Message
         }
 
-        $message | Should Match "delivered SHA-256 mismatch"
-        (Get-Content -LiteralPath $delivery -Raw) | Should Be "old-installer"
+        $message | Should -Match "delivered SHA-256 mismatch"
+        (Get-Content -LiteralPath $delivery -Raw) | Should -Be "old-installer"
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $delivery) -Filter "*.bak-*").Count |
-            Should Be 1
+            Should -Be 1
     }
 
     It "removes an unverified first delivery after post-replace corruption" {
@@ -153,13 +203,13 @@ Describe "Signed Windows distribution" {
             -ExpectedHash $expectedHash -AfterReplaceForTest {
                 param($path)
                 Set-Content -LiteralPath $path -Value "corrupt-new-bytes" -NoNewline
-            } } | Should Throw
+            } } | Should -Throw "*delivered SHA-256 mismatch*"
 
-        $delivery | Should Not Exist
+        $delivery | Should -Not -Exist
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $delivery) -Filter "*.bak-*").Count |
-            Should Be 0
+            Should -Be 0
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $delivery) -Filter "*.swap-*").Count |
-            Should Be 0
+            Should -Be 0
     }
 
     It "retains recovery files when automatic restore fails" {
@@ -186,10 +236,10 @@ Describe "Signed Windows distribution" {
             $message = $_.Exception.Message
         }
 
-        $message | Should Match "automatic restore failed"
+        $message | Should -Match "automatic restore failed"
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $delivery) -Filter "*.bak-*").Count |
-            Should Be 1
+            Should -Be 1
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $delivery) -Filter "*.swap-*").Count |
-            Should Be 1
+            Should -Be 1
     }
 }

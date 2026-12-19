@@ -1,10 +1,5 @@
 Set-StrictMode -Version Latest
 
-function ConvertFrom-Utf8Base64 {
-    param([Parameter(Mandatory = $true)][string]$Value)
-    return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Value))
-}
-
 function Get-DistributionBrandProfile {
     param(
         [Parameter(Mandatory = $true)]
@@ -12,18 +7,8 @@ function Get-DistributionBrandProfile {
         [string]$Brand
     )
 
-    if ($Brand -eq "acid-orange") {
-        return [pscustomobject]@{
-            ProductName = ConvertFrom-Utf8Base64 "6YW45qmY5a2Q5a6J6KOF5Zmo"
-            ServiceName = ConvertFrom-Utf8Base64 "dG9rZW4uY3lsb25haS5jbiDCtyBPcGVuQUk="
-            ServiceUrl = "https://token.cylonai.cn"
-        }
-    }
-    return [pscustomobject]@{
-        ProductName = ConvertFrom-Utf8Base64 "54OC55Wq6IyE5a6J6KOF5Zmo"
-        ServiceName = ConvertFrom-Utf8Base64 "dG9tYXRvLmJlaW5haS5jYyDCtyBPcGVuQUk="
-        ServiceUrl = "https://tomato.beinai.cc"
-    }
+    $profiles = Get-Content -LiteralPath (Join-Path $PSScriptRoot "windows-brands.json") -Encoding UTF8 -Raw | ConvertFrom-Json
+    return $profiles.$Brand
 }
 
 function ConvertTo-CanonicalJson {
@@ -77,19 +62,79 @@ function Assert-BrandedConfigDelta {
 
 function Assert-IsolatedGitWorktree {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$WorktreePath)
+    param(
+        [Parameter(Mandatory = $true)][string]$WorktreePath,
+        [Parameter(Mandatory = $true)][string]$ExpectedCommit
+    )
 
     $resolved = (Resolve-Path -LiteralPath $WorktreePath -ErrorAction Stop).Path
-    $common = (& git -C $resolved rev-parse --path-format=absolute --git-common-dir).Trim()
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($common)) {
-        throw "[preflight] unable to resolve git common directory"
+    $layout = @(& git -C $resolved rev-parse --path-format=absolute --show-toplevel `
+        --absolute-git-dir --git-common-dir --symbolic-full-name HEAD)
+    if ($LASTEXITCODE -ne 0 -or $layout.Count -ne 4) {
+        throw "[preflight] unable to resolve git worktree"
     }
-    if (-not [IO.Path]::IsPathRooted($common)) {
-        $common = [IO.Path]::GetFullPath((Join-Path $resolved $common))
+    $root, $gitDir, $common, $branch = $layout
+    if ([IO.Path]::GetFullPath($resolved).TrimEnd('\', '/') -ine [IO.Path]::GetFullPath($root)) {
+        throw "[preflight] expected the worktree root"
     }
-    $primary = [IO.Path]::GetFullPath((Split-Path -Parent $common)).TrimEnd('\', '/')
-    if ([IO.Path]::GetFullPath($resolved).TrimEnd('\', '/') -ieq $primary) {
+    if ($gitDir -ieq $common) {
         throw "[preflight] an isolated git worktree is required; the primary worktree is forbidden"
+    }
+    if ($branch -eq "refs/heads/main") {
+        throw "[preflight] the main branch cannot be used for brand distribution"
+    }
+
+    # Use the caller's pinned SHA and its locally fetched tracking ref. Never
+    # fetch here: both brand builds must be handed the same immutable commit.
+    $head = & git -C $resolved rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $head -cne $ExpectedCommit) {
+        throw "[preflight] worktree HEAD does not equal requested commit '$ExpectedCommit'"
+    }
+    $main = & git -C $resolved rev-parse --verify --quiet refs/remotes/origin/main
+    if ($LASTEXITCODE -ne 0 -or $main -cne $ExpectedCommit) {
+        throw "[preflight] origin/main is missing or does not match requested commit '$ExpectedCommit'"
+    }
+}
+
+function Get-DistributionTargetRoot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$WorktreePath,
+        [Parameter(Mandatory = $true)][string]$RustTarget
+    )
+
+    # Ask Cargo from Tauri's working directory to honor the workspace,
+    # .cargo/config.toml and CARGO_TARGET_DIR, including relative overrides.
+    Push-Location -LiteralPath (Join-Path $WorktreePath "src-tauri") -ErrorAction Stop
+    try {
+        $json = & cargo metadata --format-version 1 --no-deps --locked --offline
+        if ($LASTEXITCODE -ne 0) { throw "[preflight] cargo metadata failed" }
+        $metadata = ($json -join "`n") | ConvertFrom-Json
+        $expectedRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($WorktreePath))
+        if ([IO.Path]::GetFullPath($metadata.workspace_root) -ine $expectedRoot -or
+            -not [IO.Path]::IsPathFullyQualified($metadata.target_directory)) {
+            throw "[preflight] unexpected Cargo workspace or target directory"
+        }
+        return Join-Path ([IO.Path]::GetFullPath($metadata.target_directory)) "$RustTarget/release"
+    }
+    finally {
+        Pop-Location
+    }
+}
+
+function Assert-DistributionInstallerVersion {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$InstallerInfo,
+        [Parameter(Mandatory = $true)][string]$ProductName,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+
+    # installer.nsi writes both version strings from the unpadded app version.
+    if ($InstallerInfo.ProductName -cne $ProductName -or
+        $InstallerInfo.ProductVersion -cne $Version -or
+        $InstallerInfo.FileVersion -cne $Version) {
+        throw "[sign-verify] installer product name or version does not match the approved build"
     }
 }
 
