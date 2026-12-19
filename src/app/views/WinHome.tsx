@@ -1364,6 +1364,7 @@ export function WinHome({
   // self-dismiss. A partial outcome's backend prose is diagnostic evidence, not
   // localized safety guidance, so it lives behind the disclosure below.
   const winPartial = Boolean(perform && outcomeIsPartial(perform.outcome));
+  const startupPending = Boolean(perform?.startupPending);
   const winFallback = Boolean(perform?.success && perform.fallbackAttempted);
   // Locale recovery runs after the install. Keep its warning visible even on
   // clean updates, without repeating the same note in the diagnostics.
@@ -1373,7 +1374,8 @@ export function WinHome({
     Boolean(perform?.success) &&
     !perform?.stage?.upToDate &&
     !perform?.fallbackAttempted &&
-    !winPartial;
+    !winPartial &&
+    !startupPending;
   const winResultDetail =
     winFallback
       ? t(perform?.outcome.cleanup.state === "failed"

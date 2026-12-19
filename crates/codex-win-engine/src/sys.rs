@@ -1904,6 +1904,19 @@ struct MsixStartupFailure {
 }
 
 #[cfg(any(windows, test))]
+fn finish_install_probe(
+    startup: Result<(), MsixStartupFailure>,
+    keep_running: bool,
+    cleanup: impl FnOnce() -> Result<(), String>,
+) -> Result<(), MsixStartupFailure> {
+    // A live package without a stable window may still be warming up.
+    if matches!(&startup, Err(f) if f.kind == msix_failure::MAIN_WINDOW_TIMEOUT) {
+        return startup;
+    }
+    finish_msix_startup_probe(startup, keep_running, cleanup)
+}
+
+#[cfg(any(windows, test))]
 fn finish_msix_startup_probe(
     startup: Result<(), MsixStartupFailure>,
     keep_running: bool,
@@ -1934,8 +1947,12 @@ fn wait_for_msix_startup(root: &Path) -> Result<(), MsixStartupFailure> {
     let mut progress = crate::startup_window::StartupProgress::default();
     let mut saw_process = false;
     loop {
+        // Only a real GUI entry process can justify preserving a slow MSIX
+        // installation. Background services and CLI helpers are intentionally
+        // excluded from the liveness decision, while the returned window probe
+        // still inspects every process under the package root for error dialogs.
         let (running, window) =
-            crate::windows_process::startup_window_for_root(root).map_err(|err| {
+            crate::windows_process::gui_startup_window_for_root(root).map_err(|err| {
                 MsixStartupFailure {
                     kind: msix_failure::PROBE_FAILED,
                     detail: err.to_string(),
@@ -2181,9 +2198,15 @@ pub fn verify_msix_health_with_launch_arguments(
             launch_msix_app_with_arguments(&installed, arguments, &BTreeMap::new(), false)
         });
         if let Err(error) = activation {
+            let detail = error.to_string();
+            let failure_kind = if detail.contains(msix_failure::MAIN_WINDOW_TIMEOUT) {
+                msix_failure::MAIN_WINDOW_TIMEOUT
+            } else {
+                msix_failure::ACTIVATION_FAILED
+            };
             value["activationOk"] = false.into();
-            value["failureKind"] = msix_failure::ACTIVATION_FAILED.into();
-            value["activationDetail"] = error.to_string().into();
+            value["failureKind"] = failure_kind.into();
+            value["activationDetail"] = detail.into();
         }
     }
     if value.get("activationOk").and_then(|v| v.as_bool()) == Some(true) {
@@ -2199,7 +2222,7 @@ pub fn verify_msix_health_with_launch_arguments(
         } else {
             let root = PathBuf::from(root);
             let startup = wait_for_msix_startup(&root);
-            let result = finish_msix_startup_probe(startup, keep_running, || {
+            let result = finish_install_probe(startup, keep_running, || {
                 crate::windows_process::close_startup_gui_for_root(&root).map_err(|e| e.to_string())
             });
             if let Err(failure) = result {
@@ -2314,8 +2337,7 @@ fn msix_health_from_probe(value: &serde_json::Value) -> MsixHealthReport {
 
     let report = MsixHealthReport {
         healthy,
-        // The probe ran and produced a real verdict.
-        verified: true,
+        verified: failure_kind != msix_failure::MAIN_WINDOW_TIMEOUT,
         package_registered,
         status,
         status_ok,
@@ -2678,7 +2700,7 @@ if ({resolve_alias}) {{
         let mut child = command
             .spawn()
             .map_err(|e| EngineError::Io(format!("使用 MSIX 启动别名打开 Codex 失败: {e}")))?;
-        return finish_configured_msix_launch(&mut child, wait_for_msix_startup(&root));
+        return finish_configured_msix_launch(&root, &mut child, wait_for_msix_startup(&root));
     }
     let arguments = HSTRING::from(arguments);
 
@@ -2718,6 +2740,7 @@ if ({resolve_alias}) {{
 
 #[cfg(windows)]
 fn finish_configured_msix_launch(
+    root: &Path,
     child: &mut std::process::Child,
     startup: Result<(), MsixStartupFailure>,
 ) -> Result<(), EngineError> {
@@ -2735,6 +2758,14 @@ fn finish_configured_msix_launch(
         .try_wait()
         .map_err(|e| EngineError::Io(e.to_string()))?
     {
+        // Electron can relaunch under a new PID. Recheck the package after
+        // the original child exits in case the stable window disappeared.
+        if status.success() {
+            let (gui_running, window) = crate::windows_process::gui_startup_window_for_root(root)?;
+            if gui_running && window.ready && window.failure.is_none() {
+                return Ok(());
+            }
+        }
         return Err(EngineError::Io(format!(
             "带启动环境变量的 Codex 进程已退出 ({status})"
         )));
@@ -3205,6 +3236,7 @@ mod tests {
             .spawn()
             .unwrap();
         let result = finish_configured_msix_launch(
+            std::env::current_exe().unwrap().parent().unwrap(),
             &mut child,
             Err(MsixStartupFailure {
                 kind: msix_failure::TIMEOUT,
@@ -3499,6 +3531,15 @@ function Start-Process {
     fn startup_probe_preserves_keep_running_and_never_hides_cleanup_failure() {
         use super::{finish_msix_startup_probe, msix_failure, MsixStartupFailure};
         assert!(finish_msix_startup_probe(Ok(()), true, || panic!("must keep running")).is_ok());
+        for keep in [false, true] {
+            let timeout = Err(MsixStartupFailure {
+                kind: msix_failure::MAIN_WINDOW_TIMEOUT,
+                detail: "still loading".into(),
+            });
+            let pending =
+                super::finish_install_probe(timeout, keep, || panic!("slow launch killed"));
+            assert_eq!(pending.unwrap_err().kind, msix_failure::MAIN_WINDOW_TIMEOUT);
+        }
         let mut cleaned = false;
         assert!(finish_msix_startup_probe(Ok(()), false, || {
             cleaned = true;
@@ -3937,6 +3978,33 @@ mod portable_identity_tests {
             .to_string()
             .contains("exited immediately"));
         configured_launch.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn configured_msix_launch_accepts_a_stable_window_after_clean_relaunch() {
+        let root = write_root("msix-relaunch", "ChatGPT.exe", Some("OpenAI.Codex"));
+        let exe = root.join("ChatGPT.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut child = super::hidden_command(&exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "startup_window::tests::native_window_fixture",
+            ])
+            .env("CODEX_STARTUP_WINDOW_FIXTURE", "relaunch-ready")
+            .spawn()
+            .unwrap();
+        let status = child.wait().unwrap();
+        let startup = super::wait_for_msix_startup(&root);
+        let result = super::finish_configured_msix_launch(&root, &mut child, startup);
+        crate::windows_process::close_startup_gui_for_root(&root).unwrap();
+        // A previously successful probe must not mask loss of the last window.
+        let gone = super::finish_configured_msix_launch(&root, &mut child, Ok(()));
+        cleanup(&root);
+        assert!(status.success());
+        result.expect("the replacement process owns a stable main window");
+        assert!(gone.unwrap_err().to_string().contains("进程已退出"));
     }
 
     #[cfg(windows)]

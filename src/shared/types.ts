@@ -802,6 +802,7 @@ export interface WinPerformReport {
   fallbackAvailable: boolean;
   fallbackAttempted: boolean;
   relaunchFailed?: boolean;
+  startupPending?: boolean;
   localeWarning?: string | null;
   notes: string[];
   outcome: OperationOutcome;

@@ -26,9 +26,9 @@ use codex_win_engine::{
     WinCapabilityReport, WinInstallRoute, WindowsRelease, WindowsUpdatePlan,
 };
 
+use crate::app::codex_theme::LocaleRelaunch;
 use crate::app::install_tx::{ActiveInstallTx, InstallTxKind, SelfUpdatePolicyTransition};
 use crate::app::msix_policy_tx::ActiveMsixPolicyTransition;
-use crate::app::codex_theme::LocaleRelaunch;
 use crate::app::op_phase::OperationPhase;
 use crate::app::operation_outcome::{
     recovery, AncillaryRetryReport, OperationOutcome, StepOutcome,
@@ -119,6 +119,8 @@ pub struct WinPerformReport {
     pub fallback_available: bool,
     pub fallback_attempted: bool,
     pub relaunch_failed: bool,
+    /// MSIX installed successfully but its main window is still warming up.
+    pub startup_pending: bool,
     /// The command layer can resume the locale daemon without restarting Codex again.
     #[serde(skip)]
     pub(crate) locale_relaunched: LocaleRelaunch,
@@ -1496,6 +1498,7 @@ fn perform_verified_windows_stage_tail(
             fallback_available: stage.portable_fallback_ready,
             fallback_attempted: false,
             relaunch_failed: false,
+            startup_pending: false,
             locale_relaunched: LocaleRelaunch::NotRequested,
             locale_warning: None,
             notes: stage.notes.clone(),
@@ -1693,7 +1696,9 @@ fn perform_verified_windows_stage_tail(
             was_running && !reopen_with_settings,
             &settings.codex_launch_arguments,
         );
-        if !health.healthy {
+        let startup_pending =
+            health.failure_kind == codex_win_engine::sys::msix_failure::MAIN_WINDOW_TIMEOUT;
+        if !health.healthy && !startup_pending {
             log::warn!("Windows route changed to portable fallback from_route=msix-sideload to_route=portable-fallback");
             // Preserve selected app-level runtime evidence before uninstalling
             // the failed MSIX (which can remove its redirected logs).
@@ -1778,9 +1783,34 @@ fn perform_verified_windows_stage_tail(
             outcome.push_warning(warning.clone());
         }
         notes.extend(msix_policy_warnings);
-        let locale_launch = locale_relaunch(reopen_with_settings, settings, installed.as_ref());
-        let relaunch_failed = reopen_with_settings
-            && !relaunch_configured_codex(settings, installed.as_ref(), locale_launch.port(), &mut outcome);
+        if startup_pending {
+            let locale_pending =
+                settings.locale_compatibility && settings.locale.as_deref() == Some("zh-CN");
+            let warning = if locale_pending && settings.codex_launch_environment.trim().is_empty() {
+                "MSIX 已安装，主窗口仍未就绪。已保留进程，请稍后从管理器重启 Codex 以恢复中文兼容模式。"
+            } else if locale_pending {
+                "MSIX 已安装，主窗口仍未就绪。已保留进程，请稍后从管理器重启 Codex 以应用环境变量并恢复中文兼容模式。"
+            } else if settings.codex_launch_environment.trim().is_empty() {
+                "MSIX 已安装，主窗口仍未就绪。已保留进程，请稍后检查启动状态。"
+            } else {
+                "MSIX 已安装，主窗口仍未就绪。已保留进程，请稍后从管理器重启 Codex 以应用环境变量。"
+            };
+            notes.push(warning.to_string());
+            outcome.push_warning(warning.to_string());
+        }
+        let locale_launch = if startup_pending {
+            LocaleRelaunch::NotRequested
+        } else {
+            locale_relaunch(reopen_with_settings, settings, installed.as_ref())
+        };
+        let relaunch_failed = !startup_pending
+            && reopen_with_settings
+            && !relaunch_configured_codex(
+                settings,
+                installed.as_ref(),
+                locale_launch.port(),
+                &mut outcome,
+            );
         if settings.has_codex_launch_options() {
             if let Err(error) = sync_launch_shortcut(settings) {
                 let warning = format!("Codex 已安装，但启动参数快捷方式未能更新：{error}");
@@ -1807,7 +1837,12 @@ fn perform_verified_windows_stage_tail(
             fallback_available: stage.portable_fallback_ready,
             fallback_attempted: false,
             relaunch_failed,
-            locale_relaunched: if relaunch_failed { LocaleRelaunch::NotRequested } else { locale_launch },
+            startup_pending,
+            locale_relaunched: if relaunch_failed {
+                LocaleRelaunch::NotRequested
+            } else {
+                locale_launch
+            },
             locale_warning: None,
             notes,
             stage,
@@ -2089,8 +2124,12 @@ fn install_portable_after_stage(
     }
     let locale_launch = locale_relaunch(reopen_with_settings, settings, installed.as_ref());
     let relaunch_failed = if reopen_with_settings {
-        portable.relaunched =
-            relaunch_configured_codex(settings, installed.as_ref(), locale_launch.port(), &mut outcome);
+        portable.relaunched = relaunch_configured_codex(
+            settings,
+            installed.as_ref(),
+            locale_launch.port(),
+            &mut outcome,
+        );
         !portable.relaunched
     } else {
         false
@@ -2122,7 +2161,12 @@ fn install_portable_after_stage(
         fallback_available: true,
         fallback_attempted: true,
         relaunch_failed,
-        locale_relaunched: if relaunch_failed { LocaleRelaunch::NotRequested } else { locale_launch },
+        startup_pending: false,
+        locale_relaunched: if relaunch_failed {
+            LocaleRelaunch::NotRequested
+        } else {
+            locale_launch
+        },
         locale_warning: None,
         notes,
         stage,
@@ -2634,7 +2678,10 @@ where
         }
     }
 
-    if actions.iter().any(|a| a == recovery::CLEANUP_LAUNCH_SHORTCUT) {
+    if actions
+        .iter()
+        .any(|a| a == recovery::CLEANUP_LAUNCH_SHORTCUT)
+    {
         match codex_win_engine::portable::remove_manager_launch_shortcut().map_err(engine_err) {
             Ok(()) => {
                 outcome.cleanup = StepOutcome::ok();
@@ -3140,8 +3187,11 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  OpenAI.Codex_2
             installed_at: None,
         };
         let requested = |running, settings: &AppSettings| {
-            super::locale_relaunch(should_relaunch_with_settings(running, settings), settings, Some(&installation))
-                != super::LocaleRelaunch::NotRequested
+            super::locale_relaunch(
+                should_relaunch_with_settings(running, settings),
+                settings,
+                Some(&installation),
+            ) != super::LocaleRelaunch::NotRequested
         };
         assert!(!requested(true, &settings));
         settings.locale_compatibility = true;
