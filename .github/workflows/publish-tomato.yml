@@ -10,21 +10,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Verify source and upload the exact local Docker artifact
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the local Docker build and prepare release notes
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: dabinDev/Codex-App-Manager
-          SOURCE: '9249835f2ff29b8a8b9aad0dd10791f449051b8b'
-          DIGEST: '78c8090ace07039aa4cd4f19ef8f1b6667a8b50d8a996278c6b091559955bb40'
         run: |
           set -euo pipefail
-          tag=tomato-v0.5.25
+          cd delivery
           file=Tomato-Manager_0.5.25_x64-setup.exe
-          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE"
-          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq '.sha')" = "$SOURCE"
-          gh api "repos/$GH_REPO/contents/delivery/$file?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > "$file"
-          printf '%s  %s\n' "$DIGEST" "$file" > SHA256SUMS
+          printf '%s  %s\n' '78c8090ace07039aa4cd4f19ef8f1b6667a8b50d8a996278c6b091559955bb40' "$file" > SHA256SUMS
           sha256sum --check SHA256SUMS
           cat > notes.md <<'NOTES'
           烂番茄安装器 0.5.25 适用于 Windows x64。此预发布包由本地 Docker 构建，供试用。
@@ -37,5 +32,56 @@ jobs:
 
           请下载下方的 **Tomato-Manager_0.5.25_x64-setup.exe**，可用 **SHA256SUMS** 校验文件。此安装包未做 Windows Authenticode 签名，首次运行时系统可能提示未知发布者。
           NOTES
-          gh release create "$tag" --verify-tag --title "烂番茄安装器 0.5.25 · Windows x64" --notes-file notes.md --prerelease "$file" SHA256SUMS
-          gh release view "$tag" --json isDraft,isPrerelease,assets,url | jq -e 'select(.isDraft == false and .isPrerelease == true and (.assets | length) == 2) | .url'
+      - name: Publish verified attachments to the fork
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, json, os, pathlib, sys, urllib.error, urllib.request
+          repo = 'https://api.github.com/repos/dabinDev/Codex-App-Manager'
+          tag = 'tomato-v0.5.25'
+          source = '9249835f2ff29b8a8b9aad0dd10791f449051b8b'
+          name = '烂番茄安装器 0.5.25 · Windows x64'
+          folder = pathlib.Path('delivery')
+          assets = ['Tomato-Manager_0.5.25_x64-setup.exe', 'SHA256SUMS']
+
+          def call(path, method='GET', data=None):
+              raw = isinstance(data, bytes)
+              headers = {'Authorization': 'Bearer '+os.environ['GH_TOKEN'],
+                         'Accept': 'application/vnd.github+json',
+                         'Content-Type': 'application/octet-stream' if raw else 'application/json'}
+              url = path if path.startswith('https://uploads.github.com/') else repo + path
+              payload = data if raw or data is None else json.dumps(data).encode()
+              req = urllib.request.Request(url, data=payload, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req,timeout=90) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as err:
+                  detail = json.load(err)
+                  sys.exit(f"::error::{method} {path} HTTP {err.code} {detail.get('message')} {str(detail.get('errors',''))[:180]}")
+
+          def check(condition, reason):
+              if not condition:
+                  sys.exit('::error::'+reason)
+
+          check(call('/git/ref/heads/main')['object']['sha']==source,'Unexpected main')
+          obj = call('/git/ref/tags/'+tag)['object']
+          check(obj['type']=='tag' and call('/git/tags/'+obj['sha'])['object']['sha']==source, 'Unexpected tag')
+          releases = [r for r in call('/releases') if r['tag_name']==tag]
+          if releases:
+              release = releases[0]
+              check(release['name']==name and release['author']['login']=='github-actions[bot]' and release['draft'], 'Unexpected existing release')
+          else:
+              release = call('/releases','POST',dict(tag_name=tag,target_commitish=source,name=name,
+                             body=(folder/'notes.md').read_text(),draft=True,prerelease=True))
+          rid = str(release['id'])
+          upload = 'https://uploads.github.com/repos/dabinDev/Codex-App-Manager/releases/'+rid+'/assets?name='
+          existing = {a['name']:a for a in release['assets']}
+          check(set(existing)<=set(assets), 'Unexpected attachment')
+          for filename in assets:
+              data = (folder/filename).read_bytes()
+              asset = existing.get(filename) or call(upload+filename,'POST',data)
+              check(asset['state']=='uploaded' and asset['size']==len(data) and asset['digest']=='sha256:'+hashlib.sha256(data).hexdigest(), 'Attachment verification failed '+filename)
+          published = call('/releases/'+rid,'PATCH',dict(draft=False,prerelease=True))
+          check(not published['draft'] and published['prerelease'] and len(published['assets'])==2,'Missing published assets')
+          print(published['html_url'])
