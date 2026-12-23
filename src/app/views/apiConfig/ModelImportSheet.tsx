@@ -12,11 +12,12 @@ import type {
 import { Icon } from "../../icons";
 import { useI18n } from "../../i18n";
 import { Sheet } from "../../Sheet";
+import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
 import { apiConfigErrorText } from "./errors";
 
 const WORKBUDDY_PAGE_SIZE = 100;
 const MODEL_TITLES = {
-  codex: "config.modelsTitleCodex",
+  codex: "config.confirm.title",
   traecode: "config.modelsTitleTraeCode",
   workbuddy: "config.modelsTitleWorkBuddy",
 } as const;
@@ -119,6 +120,7 @@ export function ModelImportSheet({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [codexCloseConfirmed, setCodexCloseConfirmed] = useState(false);
+  const [inspectingCodex, setInspectingCodex] = useState(false);
   const [traeProbe, setTraeProbe] = useState<TraeCodeProbe | null>(null);
   const [traeReport, setTraeReport] = useState<TraeCodeImportReport | null>(null);
   const [reviewingWorkBuddy, setReviewingWorkBuddy] = useState(false);
@@ -134,11 +136,12 @@ export function ModelImportSheet({
     setLoadError(null);
     setSubmitError(null);
     setCodexCloseConfirmed(false);
+    setInspectingCodex(false);
     setTraeProbe(null);
     setTraeReport(null);
     setReviewingWorkBuddy(false);
     const loadModels = destination === "codex"
-      ? managerApi.apiConfigModels(apiKey.id)
+      ? managerApi.apiConfigModels(apiKey.id, true)
       : destination === "workbuddy"
         ? managerApi.apiConfigWorkBuddyModels(apiKey.id)
         : managerApi.apiConfigTraeCodeModels(apiKey.id);
@@ -276,6 +279,11 @@ export function ModelImportSheet({
       onEdit={() => setReviewingWorkBuddy(false)} onReload={reload} />;
   }
 
+  if (destination === "codex" && inspectingCodex) {
+    return <ConfigInspectionSheet apiKey={apiKey} destination="codex" availableModels={models ?? undefined}
+      onClose={() => setInspectingCodex(false)} />;
+  }
+
   const proceed = () => {
     if (destination === "workbuddy") setReviewingWorkBuddy(true);
     else if (destination === "codex") void submitCodex();
@@ -303,6 +311,10 @@ export function ModelImportSheet({
             {apiKey.name} · {apiKey.groupName}
           </p>
         </div>
+        {destination === "codex" && (
+          <button className="linkbtn" type="button" disabled={submitting}
+            onClick={() => setInspectingCodex(true)}>{t("config.inspect")}</button>
+        )}
       </div>
 
       {models == null && loadError == null ? (
@@ -337,6 +349,7 @@ export function ModelImportSheet({
 
       {models && models.length > 0 ? (
         <>
+        {destination === "codex" && <p className="api-model-write-hint">{t("config.confirm.body")}</p>}
         {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
           <select className="input" value={defaultModel ?? ""} onChange={e => setDefaultModel(e.target.value)} disabled={submitting}>
             {models.map(model => <option key={model}>{model}</option>)}
@@ -518,11 +531,12 @@ export function ModelImportSheet({
         >
           <Icon name={submitting ? "loader" : "download"} />
           {submitting
-            ? t(destination === "traecode" && !traeProbe ? "config.checkingTraeCode" : "config.importingModels")
+            ? t(destination === "codex" ? "config.writingLocal"
+              : destination === "traecode" && !traeProbe ? "config.checkingTraeCode" : "config.importingModels")
             : destination === "workbuddy"
               ? t("config.reviewWorkBuddyImport")
               : destination === "codex"
-                ? t("config.importToCodex")
+                ? t("config.confirm.action")
                 : traeProbe?.restartRequired
                   ? t("config.restartTraeCodeReplace")
                   : traeProbe

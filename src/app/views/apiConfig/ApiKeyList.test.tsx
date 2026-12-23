@@ -7,7 +7,7 @@ import type {
   ApiConfigKey,
   ApiConfigKeyList as ApiConfigKeyListModel,
   ApiConfigSession,
-  ApiConfigWriteReport,
+  CodexModelImportReport,
   InspectionReport,
 } from "../../../shared/types";
 import { I18nProvider } from "../../i18n";
@@ -28,6 +28,7 @@ vi.mock("../../../services/managerApi", async (importOriginal) => {
       apiConfigLogout: vi.fn(),
       apiConfigImportCcs: vi.fn(),
       apiConfigWriteLocal: vi.fn(),
+      apiConfigImportCodex: vi.fn(),
       apiConfigModels: vi.fn(),
       apiConfigInspectLocal: vi.fn(),
       apiConfigRestartCodex: vi.fn(),
@@ -65,11 +66,14 @@ function list(items: ApiConfigKey[], stale = false): ApiConfigKeyListModel {
   return { items, stale, fetchedAtUnix: 1 };
 }
 
-const WRITE_REPORT: ApiConfigWriteReport = {
+const WRITE_REPORT: CodexModelImportReport = {
   outcome: "committed",
   backupDir: "C:\\Users\\demo\\orangeapi-backups\\123",
   configPath: "C:\\Users\\demo\\.codex\\config.toml",
   authPath: "C:\\Users\\demo\\.codex\\auth.json",
+  catalogPath: "C:\\Users\\demo\\.codex\\app-manager-model-catalog.json",
+  selectedModels: ["gpt-6.1-sol"],
+  defaultModel: "gpt-6.1-sol",
   codexWasRunning: true,
   writeVerified: true,
   rollbackVerified: false,
@@ -106,6 +110,17 @@ function renderKeyList(
   return props;
 }
 
+async function openCodexWrite(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Write to computer" }));
+  return within(screen.getByRole("dialog", { name: "Replace local Codex configuration?" }));
+}
+
+async function confirmWrite(user: ReturnType<typeof userEvent.setup>) {
+  const dialog = await openCodexWrite(user);
+  await user.click(await dialog.findByRole("checkbox"));
+  await user.click(dialog.getByRole("button", { name: "Back up and replace" }));
+}
+
 describe("ApiKeyList", () => {
   beforeEach(() => {
     vi.mocked(currentPlatform).mockReturnValue("windows");
@@ -115,6 +130,7 @@ describe("ApiKeyList", () => {
     api.apiConfigLogout.mockReset();
     api.apiConfigImportCcs.mockReset();
     api.apiConfigWriteLocal.mockReset();
+    api.apiConfigImportCodex.mockReset();
     api.apiConfigModels.mockReset().mockResolvedValue(["gpt-6.1-sol"]);
     api.apiConfigRestartCodex.mockReset();
     api.apiConfigInspectLocal.mockReset().mockResolvedValue(INSPECTION);
@@ -127,7 +143,7 @@ describe("ApiKeyList", () => {
     });
     api.apiConfigLogout.mockResolvedValue({ ...SESSION, authenticated: false, connection: "signed_out" });
     api.apiConfigImportCcs.mockResolvedValue(undefined);
-    api.apiConfigWriteLocal.mockResolvedValue(WRITE_REPORT);
+    api.apiConfigImportCodex.mockResolvedValue(WRITE_REPORT);
     api.apiConfigRestartCodex.mockResolvedValue(undefined);
   });
 
@@ -218,20 +234,21 @@ describe("ApiKeyList", () => {
     renderKeyList(list([activeKey({groupName: "Grok"})]));
     await waitFor(() => expect(api.apiConfigModels).toHaveBeenCalledWith(1));
     await waitFor(() => expect(screen.queryByRole("button", {name: "Write to computer"})).not.toBeInTheDocument());
-    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+    expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
   });
 
-  it("offers local configuration inspection for actionable keys in the current destination", async () => {
+  it("keeps just one action on Codex rows and inspection for actionable TraeCode keys", async () => {
     api.apiConfigModels.mockImplementation(async (id) => id === 1 ? ["gpt-6"] : ["gemini-pro"]);
     const user = userEvent.setup();
     renderKeyList(list([activeKey(), activeKey({ id: 2, name: "Gemini" }), activeKey({ id: 3, actionable: false })]));
     const codex = await screen.findByTestId("api-key-1");
-    expect(within(codex).getByRole("button", { name: "Check local configuration" })).toBeEnabled();
+    expect(within(codex).getAllByRole("button")).toHaveLength(1);
+    expect(within(codex).getByRole("button", { name: "Write to computer" })).toBeEnabled();
     expect(screen.queryByTestId("api-key-2")).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "TraeCode" }));
     expect(within(screen.getByTestId("api-key-2")).getByRole("button", { name: "Check local configuration" })).toBeEnabled();
     expect(within(screen.getByTestId("api-key-3")).queryByRole("button", { name: "Check local configuration" })).not.toBeInTheDocument();
-    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+    expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
   });
 
   it("checks local files against this Codex key and retries without writing", async () => {
@@ -240,7 +257,8 @@ describe("ApiKeyList", () => {
       ...INSPECTION, models: ["old-model"], keySuffix: "9876", keyState: "mismatch",
     });
     renderKeyList(list([activeKey()]));
-    await user.click(await screen.findByRole("button", { name: "Check local configuration" }));
+    const panel = await openCodexWrite(user);
+    await user.click(panel.getByRole("button", { name: "Check local configuration" }));
     const dialog = within(screen.getByRole("dialog", { name: "Codex configuration" }));
     expect(await dialog.findByText("old-model")).toBeVisible();
     expect(dialog.getAllByText("Does not match")).toHaveLength(2);
@@ -251,18 +269,20 @@ describe("ApiKeyList", () => {
     expect(await dialog.findByText("••••4321")).toBeVisible();
     expect(dialog.getAllByText("Matches")).toHaveLength(3);
     expect(api.apiConfigInspectLocal.mock.calls).toEqual([[1, "codex"], [1, "codex"]]);
-    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+    expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
   });
 
   it("returns to the write confirmation before changing a mismatched configuration", async () => {
     const user = userEvent.setup();
     api.apiConfigInspectLocal.mockResolvedValue({ ...INSPECTION, serviceState: "mismatch" });
     renderKeyList(list([activeKey()]));
-    await user.click(await screen.findByRole("button", { name: "Check local configuration" }));
+    const panel = await openCodexWrite(user);
+    await user.click(panel.getByRole("button", { name: "Check local configuration" }));
     const dialog = within(screen.getByRole("dialog", { name: "Codex configuration" }));
-    await user.click(await dialog.findByRole("button", { name: "Write to computer" }));
+    expect(await dialog.findByText("Does not match")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Close" }));
     expect(screen.getByRole("dialog", { name: "Replace local Codex configuration?" })).toBeVisible();
-    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+    expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
   });
 
   it("keeps late results from a dismissed check out of another destination and key", async () => {
@@ -275,8 +295,10 @@ describe("ApiKeyList", () => {
     });
     renderKeyList(list([activeKey(), activeKey({ id: 2, name: "Second" })]));
     const first = await screen.findByTestId("api-key-1");
-    await user.click(within(first).getByRole("button", { name: "Check local configuration" }));
+    await user.click(within(first).getByRole("button", { name: "Write to computer" }));
+    await user.click(screen.getByRole("button", { name: "Check local configuration" }));
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
     await user.click(screen.getByRole("tab", { name: "TraeCode" }));
     await user.click(within(screen.getByTestId("api-key-2")).getByRole("button", { name: "Check local configuration" }));
     const dialog = within(screen.getByRole("dialog", { name: "TraeCode configuration" }));
@@ -297,7 +319,8 @@ describe("ApiKeyList", () => {
       files: [{ path: WRITE_REPORT.authPath, state: "locked" }], processes: [{ name: "Editor.exe", pid: 154 }],
     });
     renderKeyList(list([activeKey()]));
-    await user.click(await screen.findByRole("button", { name: "Check local configuration" }));
+    const panel = await openCodexWrite(user);
+    await user.click(panel.getByRole("button", { name: "Check local configuration" }));
     const dialog = within(screen.getByRole("dialog", { name: "Codex configuration" }));
     expect(await dialog.findByRole("alert")).toHaveTextContent("could not be reached");
     expect(dialog.queryByText("raw detail")).not.toBeInTheDocument();
@@ -511,22 +534,37 @@ describe("ApiKeyList", () => {
     expect(screen.getByText("No API keys available")).toBeInTheDocument();
   });
 
-  it("imports by key ID and keeps other key actions available while busy", async () => {
+  it("prefers the existing available model and never uses the old quick write or CCS shortcut", async () => {
     const user = userEvent.setup();
-    let finishImport!: () => void;
-    api.apiConfigImportCcs.mockReturnValue(
-      new Promise<void>((resolve) => {
-        finishImport = resolve;
-      }),
-    );
-    renderKeyList(list([activeKey({ id: 1 }), activeKey({ id: 2, name: "Secondary" })]));
+    api.apiConfigModels.mockImplementation(async (_id, preferCurrent) => preferCurrent
+      ? ["gpt-6.1-sol", "gpt-6.3-astra"] : ["gpt-6.3-astra", "gpt-6.1-sol"]);
+    renderKeyList(list([activeKey()]));
+    const dialog = await openCodexWrite(user);
+    expect(await dialog.findByRole("combobox")).toHaveValue("gpt-6.1-sol");
+    expect(api.apiConfigModels.mock.calls).toEqual([[1], [1, true]]);
+    expect(api.apiConfigInspectLocal).not.toHaveBeenCalled();
+    expect(dialog.getByRole("radio", { name: "gpt-6.1-sol" })).toBeChecked();
+    await user.selectOptions(dialog.getByRole("combobox"), "gpt-6.3-astra");
+    await user.click(dialog.getByRole("checkbox"));
+    await user.click(dialog.getByRole("button", { name: "Back up and replace" }));
+    expect(api.apiConfigImportCodex).toHaveBeenCalledWith(1, ["gpt-6.1-sol", "gpt-6.3-astra"], "gpt-6.3-astra");
+    expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
+    expect(api.apiConfigImportCcs).not.toHaveBeenCalled();
+  });
 
-    const first = await screen.findByTestId("api-key-1");
-    await user.click(within(first).getByRole("button", { name: "Import to CCS" }));
-    expect(api.apiConfigImportCcs).toHaveBeenCalledWith(1);
-    expect(within(screen.getByTestId("api-key-2")).getByRole("button", { name: "Write to computer" })).toBeEnabled();
-    finishImport();
-    expect(await screen.findByText("Sent to CC Switch")).toBeInTheDocument();
+  it("offers a single Chinese write action, explains reasoning and cancels without changing files", async () => {
+    localStorage.setItem("cam.lang", "zh-CN");
+    const user = userEvent.setup();
+    renderKeyList(list([activeKey()]));
+    const row = within(await screen.findByTestId("api-key-1"));
+    expect(row.getAllByRole("button")).toHaveLength(1);
+    await user.click(row.getByRole("button", { name: "写入本机" }));
+    const panel = within(screen.getByRole("dialog", { name: "覆盖本机 Codex 配置？" }));
+    expect(await panel.findByText(/支持推理的模型将自动配置可选的思考等级/)).toBeVisible();
+    expect(panel.queryByRole("button", { name: "写入本机" })).toBeNull();
+    expect(panel.getByRole("button", { name: "备份并覆盖" })).toBeDisabled();
+    await user.click(panel.getByRole("button", { name: "取消" }));
+    expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
   });
 
   it("confirms replacement, writes by ID, then exposes restart and backup path", async () => {
@@ -538,10 +576,13 @@ describe("ApiKeyList", () => {
     const dialog = screen.getByRole("dialog", { name: "Replace local Codex configuration?" });
     expect(dialog).toHaveTextContent("config.toml");
     expect(dialog).toHaveTextContent("auth.json");
-    expect(dialog).toHaveTextContent("Codex");
+    expect(dialog).toHaveTextContent("reasoning levels");
+    expect(within(dialog).getByRole("button", { name: "Back up and replace" })).toBeDisabled();
+    expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("checkbox"));
     await user.click(within(dialog).getByRole("button", { name: "Back up and replace" }));
 
-    expect(api.apiConfigWriteLocal).toHaveBeenCalledWith(1);
+    expect(api.apiConfigImportCodex).toHaveBeenCalledWith(1, ["gpt-6.1-sol"], "gpt-6.1-sol");
     expect(await screen.findByRole("button", { name: "Restart Codex" })).toBeVisible();
     expect(screen.getByText(WRITE_REPORT.backupDir!)).toBeVisible();
     screen.getByRole("tab", { name: "Codex" }).focus();
@@ -558,7 +599,7 @@ describe("ApiKeyList", () => {
     ["recovery_required", "Automatic recovery failed. Restore the files from this backup."],
   ] as const)("reports the %s write outcome with its backup", async (outcome, message) => {
     const user = userEvent.setup();
-    api.apiConfigWriteLocal.mockResolvedValue({
+    api.apiConfigImportCodex.mockResolvedValue({
       ...WRITE_REPORT,
       outcome,
       writeVerified: false,
@@ -567,8 +608,7 @@ describe("ApiKeyList", () => {
     });
     renderKeyList(list([activeKey()]));
 
-    await user.click(await screen.findByRole("button", { name: "Write to computer" }));
-    await user.click(screen.getByRole("button", { name: "Back up and replace" }));
+    await confirmWrite(user);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
     expect(screen.getByText(WRITE_REPORT.backupDir!)).toBeVisible();
@@ -581,7 +621,7 @@ describe("ApiKeyList", () => {
 
   it("does not offer restart when a restored report lacks rollback verification", async () => {
     const user = userEvent.setup();
-    api.apiConfigWriteLocal.mockResolvedValue({
+    api.apiConfigImportCodex.mockResolvedValue({
       ...WRITE_REPORT,
       outcome: "restored",
       writeVerified: false,
@@ -590,8 +630,7 @@ describe("ApiKeyList", () => {
     });
     renderKeyList(list([activeKey()]));
 
-    await user.click(await screen.findByRole("button", { name: "Write to computer" }));
-    await user.click(screen.getByRole("button", { name: "Back up and replace" }));
+    await confirmWrite(user);
 
     expect(await screen.findByRole("alert")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Restart Codex" })).not.toBeInTheDocument();
@@ -599,7 +638,7 @@ describe("ApiKeyList", () => {
 
   it("does not offer restart after a failed write when Codex was already stopped", async () => {
     const user = userEvent.setup();
-    api.apiConfigWriteLocal.mockResolvedValue({
+    api.apiConfigImportCodex.mockResolvedValue({
       ...WRITE_REPORT,
       outcome: "failed_before_mutation",
       codexWasRunning: false,
@@ -608,8 +647,7 @@ describe("ApiKeyList", () => {
     });
     renderKeyList(list([activeKey()]));
 
-    await user.click(await screen.findByRole("button", { name: "Write to computer" }));
-    await user.click(screen.getByRole("button", { name: "Back up and replace" }));
+    await confirmWrite(user);
 
     expect(await screen.findByRole("alert")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Restart Codex" })).not.toBeInTheDocument();
@@ -621,8 +659,7 @@ describe("ApiKeyList", () => {
       .mockRejectedValueOnce({ code: "internal_error", message: "no" })
       .mockResolvedValueOnce(undefined);
     renderKeyList(list([activeKey()]));
-    await user.click(await screen.findByRole("button", { name: "Write to computer" }));
-    await user.click(screen.getByRole("button", { name: "Back up and replace" }));
+    await confirmWrite(user);
     const restart = await screen.findByRole("button", { name: "Restart Codex" });
 
     await user.click(restart);

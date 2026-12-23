@@ -2068,13 +2068,18 @@ pub async fn api_config_keys(
 pub async fn api_config_models(
     state: State<'_, ManagerState>,
     key_id: u64,
+    prefer_current: Option<bool>,
 ) -> Result<Vec<String>, CommandError> {
     let models = state
         .orange
         .models_for_key(key_id)
         .await
         .map_err(orange_command_error)?;
-    Ok(crate::app::codex_model_config::codex_models(&models))
+    let mut models = crate::app::codex_model_config::codex_models(&models);
+    if prefer_current == Some(true) && models.len() > 1 {
+        crate::app::codex_provider::prioritize_local_model(&mut models);
+    }
+    Ok(models)
 }
 
 #[tauri::command]

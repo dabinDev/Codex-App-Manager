@@ -107,11 +107,31 @@ pub fn ensure_models_are_current(
     }
 }
 
+fn codex_chat_model(model: &str) -> bool {
+    let id = model.to_ascii_lowercase();
+    valid_model_id(model)
+        && id.starts_with("gpt-")
+        && id.len() > 4
+        && !id.split(['-', '_', '.', ':', '/', '+']).any(|part| {
+            matches!(
+                part,
+                "image"
+                    | "video"
+                    | "audio"
+                    | "realtime"
+                    | "speech"
+                    | "tts"
+                    | "transcribe"
+                    | "embedding"
+                    | "embeddings"
+                    | "moderation"
+                    | "reserve"
+            )
+        })
+}
+
 pub fn ensure_codex_models(models: &[String]) -> Result<(), CodexModelConfigError> {
-    if models
-        .iter()
-        .all(|model| model.to_ascii_lowercase().starts_with("gpt-"))
-    {
+    if models.iter().all(|model| codex_chat_model(model)) {
         Ok(())
     } else {
         Err(CodexModelConfigError::InvalidModel)
@@ -131,13 +151,83 @@ pub fn all_models_with_default(
 
 pub fn codex_models(current: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
-    current
+    let mut models: Vec<_> = current
         .iter()
         .map(|model| model.trim())
-        .filter(|model| model.to_ascii_lowercase().starts_with("gpt-"))
+        .filter(|model| codex_chat_model(model))
         .filter(|model| seen.insert((*model).to_owned()))
         .map(str::to_owned)
-        .collect()
+        .collect();
+    // Both the picker and a first-time write default to the first available ID.
+    models.sort_by_cached_key(|id| model_metadata(id)["default_reasoning_level"].is_null());
+    models
+}
+
+pub fn preferred_model<'a>(models: &'a [String], existing: &[u8]) -> Option<&'a str> {
+    let fallback = models.first()?.as_str();
+    let preferred = std::str::from_utf8(existing)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(text).ok())
+        .and_then(|config| {
+            let profile = config.get("profile").and_then(toml::Value::as_str);
+            let model = profile
+                .and_then(|profile| config.get("profiles")?.get(profile)?.get("model"))
+                .or_else(|| config.get("model"))?
+                .as_str()?;
+            models.iter().find(|id| *id == model).map(String::as_str)
+        })
+        .filter(|id| {
+            !model_metadata(id)["default_reasoning_level"].is_null()
+                || model_metadata(fallback)["default_reasoning_level"].is_null()
+        });
+    Some(preferred.unwrap_or(fallback))
+}
+
+fn is_family(id: &str, family: &str) -> bool {
+    id.strip_prefix(family).is_some_and(|rest| {
+        rest.is_empty() || rest.starts_with(['-', '_', ':', '+', '/', ' ', '('])
+    })
+}
+
+// /models supplies IDs only. Use provider-compatible levels for missing families.
+// Never offer "none" as a portable default when switching between GPT models.
+fn effort_preset(id: &str) -> Option<(&'static str, &'static [&'static str])> {
+    const STANDARD: &[&str] = &["low", "medium", "high"];
+    const EXTENDED: &[&str] = &["low", "medium", "high", "xhigh"];
+    const PRO: &[&str] = &["medium", "high", "xhigh"];
+    let matches = |family| is_family(id, family);
+    if matches("gpt-6.3-astra") {
+        // The service rejects ultra and persistent even when a client lists them.
+        return Some(("low", &["low", "medium", "high", "xhigh", "max"]));
+    }
+    if ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra"]
+        .into_iter()
+        .any(matches)
+    {
+        return Some(("low", &["low", "medium", "high", "xhigh", "max", "ultra"]));
+    }
+    if matches("gpt-5-pro") {
+        return Some(("high", &["high"]));
+    }
+    if matches("gpt-5.5-pro") {
+        return Some(("high", PRO));
+    }
+    if matches("gpt-5.2-pro") || matches("gpt-5.4-pro") {
+        return Some(("medium", PRO));
+    }
+    if ["gpt-5.1-codex-max", "gpt-5.2", "gpt-5.3-codex", "gpt-5.4"]
+        .into_iter()
+        .any(matches)
+    {
+        return Some(("medium", EXTENDED));
+    }
+    let version = id
+        .strip_prefix("gpt-")?
+        .split(['-', '_', ':', '+', '/', ' ', '('])
+        .next()?;
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    (matches!(major, "5" | "6") && minor.parse::<u32>().is_ok() || major == "oss")
+        .then_some(("medium", STANDARD))
 }
 
 fn model_metadata(slug: &str) -> serde_json::Value {
@@ -151,30 +241,41 @@ fn model_metadata(slug: &str) -> serde_json::Value {
             .iter()
             .find(|entry| entry["slug"].as_str() == Some(id))
     };
-    let mut entry = find(slug).cloned().unwrap_or_else(|| {
-        json!({
-            "slug": slug,
-            "display_name": slug,
-            "description": format!("{slug} via {SERVICE_NAME}"),
-            "shell_type": "unified_exec",
-            "base_instructions": "You are a helpful coding assistant.",
-            "supported_reasoning_levels": [],
-            "default_reasoning_level": null,
-            "support_verbosity": false,
-            "truncation_policy": { "mode": "bytes", "limit": 10000 },
-            "experimental_supported_tools": [],
-            "input_modalities": ["text"]
-        })
+    if let Some(entry) = find(slug) {
+        return entry.clone();
+    }
+    let mut entry = json!({
+        "slug": slug,
+        "display_name": slug,
+        "description": format!("{slug} via {SERVICE_NAME}"),
+        "shell_type": "unified_exec",
+        "base_instructions": "You are a helpful coding assistant.",
+        "supported_reasoning_levels": [],
+        "default_reasoning_level": null,
+        "support_verbosity": false,
+        "truncation_policy": { "mode": "bytes", "limit": 10000 },
+        "experimental_supported_tools": [],
+        "input_modalities": ["text"]
     });
-    // Codex 0.178 knows these IDs, but the bundled snapshot predates them.
-    // Reuse only effort descriptions, not another model's tools or instructions.
-    let efforts: &[&str] = match slug {
-        // The API provider rejects ultra and persistent even when the client lists them.
-        "gpt-6.3-astra" => &["low", "medium", "high", "xhigh", "max"],
-        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" => {
-            &["low", "medium", "high", "xhigh", "max", "ultra"]
+    let id = slug.to_ascii_lowercase();
+    if !codex_chat_model(&id) || id.contains("-chat") {
+        return entry;
+    }
+    // Keep the gateway's original slug. Aliases inherit reasoning only, never
+    // another model's instructions, tool declarations or display name.
+    if !is_family(&id, "gpt-5.5-pro") {
+        if let Some(base) = models
+            .iter()
+            .find(|m| m["slug"].as_str().is_some_and(|s| is_family(&id, s)))
+        {
+            for key in ["supported_reasoning_levels", "default_reasoning_level"] {
+                entry[key] = base[key].clone();
+            }
+            return entry;
         }
-        _ => return entry,
+    }
+    let Some((default, efforts)) = effort_preset(&id) else {
+        return entry;
     };
     let descriptions = find("gpt-6-astra").and_then(|m| m["supported_reasoning_levels"].as_array());
     entry["supported_reasoning_levels"] = efforts
@@ -187,7 +288,7 @@ fn model_metadata(slug: &str) -> serde_json::Value {
             json!({ "effort": effort, "description": description })
         })
         .collect();
-    entry["default_reasoning_level"] = json!("low");
+    entry["default_reasoning_level"] = json!(default);
     entry
 }
 
@@ -238,30 +339,27 @@ pub fn merge_codex_config(
         .and_then(|item| item.as_str())
         .map(str::to_owned);
     let metadata = model_metadata(default_model);
-    let profile_effort = active_profile.as_ref().and_then(|profile| {
-        document
-            .get("profiles")?
-            .get(profile)?
-            .get("model_reasoning_effort")?
-            .as_str()
-    });
-    let effort = profile_effort
-        .filter(|level| supports_effort(&metadata, level))
-        .or_else(|| {
-            document
-                .get("model_reasoning_effort")?
-                .as_str()
-                .filter(|level| supports_effort(&metadata, level))
-        })
+    let profile = active_profile
+        .as_ref()
+        .and_then(|name| document.get("profiles")?.get(name));
+    let existing_effort = |key: &str| {
+        [profile.and_then(|p| p.get(key)), document.get(key)]
+            .into_iter()
+            .flatten()
+            .filter_map(toml_edit::Item::as_str)
+            .find(|level| supports_effort(&metadata, level))
+    };
+    let effort = existing_effort("model_reasoning_effort")
         .or_else(|| metadata["default_reasoning_level"].as_str())
         .map(str::to_owned);
+    let plan = existing_effort("plan_mode_reasoning_effort").map(str::to_owned);
     let set_model = |table: &mut dyn toml_edit::TableLike| {
         set_model_settings(
             table,
             &catalog_path,
             default_model,
-            &metadata,
             effort.as_deref(),
+            plan.as_deref(),
         );
     };
     set_model(document.as_table_mut());
@@ -362,21 +460,20 @@ fn set_model_settings(
     table: &mut dyn toml_edit::TableLike,
     catalog: &str,
     model: &str,
-    metadata: &serde_json::Value,
     effort: Option<&str>,
+    plan: Option<&str>,
 ) {
     set_string_preserving_comments(table, "model_provider", MANAGED_PROVIDER);
     set_string_preserving_comments(table, "model", model);
     set_string_preserving_comments(table, "model_catalog_json", catalog);
     if let Some(effort) = effort {
         set_string_preserving_comments(table, "model_reasoning_effort", effort);
-        if let Some(plan) = table.get("plan_mode_reasoning_effort") {
-            if !plan
-                .as_str()
-                .is_some_and(|level| supports_effort(metadata, level))
-            {
-                set_string_preserving_comments(table, "plan_mode_reasoning_effort", effort);
-            }
+        if table.contains_key("plan_mode_reasoning_effort") {
+            set_string_preserving_comments(
+                table,
+                "plan_mode_reasoning_effort",
+                plan.unwrap_or(effort),
+            );
         }
     } else {
         table.remove("model_reasoning_effort");
@@ -523,6 +620,149 @@ wire_api = "responses"
     }
 
     #[test]
+    fn codex_selection_prioritizes_reasoning_and_rejects_non_chat_ids_at_both_entries() {
+        let excluded = [
+            "gpt-image-2",
+            "GPT-Video-4",
+            "gpt-4o-mini-tts",
+            "gpt-4o-audio-preview",
+            "gpt-4o-realtime-preview",
+            "gpt-4o-transcribe",
+            "gpt-reserve",
+            "gemini-3",
+        ];
+        for id in excluded {
+            assert!(ensure_codex_models(&[id.into()]).is_err(), "{id}");
+        }
+        let ids = excluded
+            .into_iter()
+            .chain(["gpt-4o", "gpt-5.4", "gpt-6.3-astra", "gpt-5.4"])
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let (models, default) = all_models_with_default(&ids).unwrap();
+        assert_eq!(default, "gpt-5.4");
+        assert_eq!(models, ["gpt-5.4", "gpt-6.3-astra", "gpt-4o"]);
+        assert!(ensure_codex_models(&models).is_ok());
+    }
+
+    #[test]
+    fn reasoning_is_available_when_switching_models_and_keeps_the_service_id() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("gpt-5", "medium", &["low", "medium", "high"]),
+            ("gpt-5.1-codex", "medium", &["low", "medium", "high"]),
+            ("gpt-5-pro", "high", &["high"]),
+            (
+                "gpt-5.2-codex",
+                "medium",
+                &["low", "medium", "high", "xhigh"],
+            ),
+            (
+                "gpt-5.3-codex",
+                "medium",
+                &["low", "medium", "high", "xhigh"],
+            ),
+            ("gpt-5.4-pro", "medium", &["medium", "high", "xhigh"]),
+            (
+                "gpt-5.4-2026-03-05",
+                "medium",
+                &["low", "medium", "high", "xhigh"],
+            ),
+            (
+                "gpt-5.5+fast",
+                "medium",
+                &["low", "medium", "high", "xhigh"],
+            ),
+            (
+                "GPT-6.3-ASTRA-vip",
+                "low",
+                &["low", "medium", "high", "xhigh", "max"],
+            ),
+            ("gpt-6.4-astra", "medium", &["low", "medium", "high"]),
+        ];
+        let ids = cases
+            .iter()
+            .map(|(s, _, _)| s.to_string())
+            .collect::<Vec<_>>();
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&build_model_catalog(&ids).unwrap()).unwrap();
+        for (model, &(id, default, levels)) in
+            catalog["models"].as_array().unwrap().iter().zip(cases)
+        {
+            assert_eq!(model["slug"], id);
+            assert_eq!(model["default_reasoning_level"], default, "{id}");
+            let actual: Vec<_> = model["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|level| level["effort"].as_str().unwrap())
+                .collect();
+            assert_eq!(actual, levels, "{id}");
+        }
+        for id in [
+            "gpt-4o",
+            "gpt-5-chat-latest",
+            "gpt-5.2-chat-latest",
+            "gpt-5.4-tts",
+            "gpt-6.3-astra-image",
+        ] {
+            assert!(
+                model_metadata(id)["default_reasoning_level"].is_null(),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn picker_recovers_supported_defaults_from_legacy_profiles_and_avoids_stale_no_effort_defaults()
+    {
+        let ids = ["gpt-4o", "gpt-5.4", "gpt-6.3-astra"].map(str::to_owned);
+        let models = codex_models(&ids);
+        for (existing, expected) in [
+            ("model='gpt-6.3-astra'", "gpt-6.3-astra"),
+            ("model='gpt-4o'", "gpt-5.4"),
+            (
+                "model='gpt-5.4'\nprofile='work'\n[profiles.work]\nmodel='gpt-6.3-astra'",
+                "gpt-6.3-astra",
+            ),
+            ("model='gpt-no-longer-available'", "gpt-5.4"),
+            ("model=invalid", "gpt-5.4"),
+        ] {
+            assert_eq!(
+                preferred_model(&models, existing.as_bytes()),
+                Some(expected)
+            );
+        }
+        assert_eq!(preferred_model(&[], b"model='gpt-5.4'"), None);
+    }
+
+    #[test]
+    fn legacy_profile_invalid_levels_fall_back_to_valid_root_settings_on_reimport() {
+        let before = br#"profile = "work"
+model_reasoning_effort = "xhigh"
+plan_mode_reasoning_effort = "high"
+[profiles.work]
+model_reasoning_effort = "none"
+plan_mode_reasoning_effort = "none"
+"#;
+        let rewrite = |input: &[u8]| {
+            merge_codex_config(
+                Some(input),
+                "https://tomato.beinai.cc/v1",
+                Path::new("C:/catalog.json"),
+                "gpt-5.4",
+            )
+            .unwrap()
+        };
+        let first = rewrite(before);
+        let bytes = rewrite(&first);
+        let config: toml::Value = toml::from_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        for table in [&config, &config["profiles"]["work"]] {
+            assert_eq!(table["model_reasoning_effort"].as_str(), Some("xhigh"));
+            assert_eq!(table["plan_mode_reasoning_effort"].as_str(), Some("high"));
+        }
+    }
+
+    #[test]
     fn astra_has_valid_efforts_even_as_a_secondary_model() {
         let bytes = build_model_catalog(&["gpt-5.5".into(), "gpt-6.3-astra".into()]).unwrap();
         let catalog: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -547,6 +787,13 @@ wire_api = "responses"
             ("gpt-6.2-sol", None, Some("low")),
             ("gpt-6.1-terra", Some("max"), Some("max")),
             ("gpt-5.5", Some("max"), Some("medium")),
+            ("gpt-5.4", Some("none"), Some("medium")),
+            ("gpt-5.3-codex", Some("xhigh"), Some("xhigh")),
+            ("gpt-5.1", Some("xhigh"), Some("medium")),
+            ("GPT-6.3-ASTRA-vip", Some("ultra"), Some("low")),
+            ("gpt-6.3-astra:fast", Some("max"), Some("max")),
+            ("gpt-6.3-astra-2026", Some("none"), Some("low")),
+            ("gpt-6.4-astra", None, Some("medium")),
             ("gpt-unknown-test", Some("high"), None),
         ] {
             let before = previous.map(|level| format!("model_reasoning_effort = \"{level}\"\n"));

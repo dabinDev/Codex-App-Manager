@@ -11,7 +11,6 @@ import type {
 import { Icon } from "../../icons";
 import { useI18n, type TKey } from "../../i18n";
 import { currentPlatform } from "../../platform";
-import { Sheet } from "../../Sheet";
 import { apiConfigErrorText, apiConfigWarningText } from "./errors";
 import { ModelImportSheet } from "./ModelImportSheet";
 import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
@@ -26,7 +25,7 @@ const DESTINATION_LABELS = {
   workbuddy: "config.destinationWorkBuddy",
 } as const;
 const MODEL_ACTIONS = {
-  codex: "config.chooseCodexModels",
+  codex: "config.writeLocal",
   traecode: "config.chooseTraeCodeModels",
   workbuddy: "config.chooseWorkBuddyModels",
 } as const;
@@ -87,22 +86,16 @@ export function ApiKeyList({
   const keysPanel = useRef<HTMLDivElement>(null);
   const filters = useRef<HTMLDivElement>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [importingId, setImportingId] = useState<number | null>(null);
-  const [writingId, setWritingId] = useState<number | null>(null);
-  const [confirmKey, setConfirmKey] = useState<ApiConfigKey | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [restartFailed, setRestartFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(initialErrorCode);
-  const [ccsNotice, setCcsNotice] = useState<number | null>(null);
   const [writeReport, setWriteReport] = useState<ApiConfigWriteReport | null>(null);
   const [modelImportKey, setModelImportKey] = useState<ApiConfigKey | null>(null);
   const [inspectionKey, setInspectionKey] = useState<ApiConfigKey | null>(null);
   const [codexDiscovery, setCodexDiscovery] = useState<CodexDiscovery | null>(null);
   const discoveryInFlight = useRef<Promise<void> | null>(null);
   const destinationId = useId();
-  const confirmTitleId = useId();
-  const confirmBodyId = useId();
 
   useEffect(() => {
     setActionError(initialErrorCode);
@@ -251,49 +244,6 @@ export function ApiKeyList({
     }
   };
 
-  const importCcs = async (keyId: number) => {
-    if (keys.stale || importingId != null) return;
-    setImportingId(keyId);
-    setActionError(null);
-    setCcsNotice(null);
-    try {
-      await managerApi.apiConfigImportCcs(keyId);
-      setCcsNotice(keyId);
-    } catch (cause) {
-      setActionError(errorCode(cause) ?? "unknown");
-    } finally {
-      setImportingId(null);
-    }
-  };
-
-  const writeLocal = async (key: ApiConfigKey) => {
-    if (keys.stale || writingId != null || !codexModels[key.id]?.length) return;
-    setConfirmKey(null);
-    setWritingId(key.id);
-    setActionError(null);
-    setWriteReport(null);
-    setRestartFailed(false);
-    try {
-      const report = await managerApi.apiConfigWriteLocal(key.id);
-      setWriteReport(report);
-      if (report.outcome === "committed") {
-        onKeysChange({
-          ...keys,
-          items: keys.items.map((item) => ({ ...item, enabled: item.id === key.id })),
-        });
-        try {
-          onKeysChange(await managerApi.apiConfigKeys());
-        } catch {
-          // Keep the verified local projection and success report visible.
-        }
-      }
-    } catch (cause) {
-      setActionError(errorCode(cause) ?? "unknown");
-    } finally {
-      setWritingId(null);
-    }
-  };
-
   const restart = async () => {
     if (restarting) return;
     setRestarting(true);
@@ -386,7 +336,6 @@ export function ApiKeyList({
             role="tab"
             id={`${destinationId}-${value}`}
             aria-controls={`${destinationId}-keys`}
-            disabled={writingId !== null}
             aria-selected={destination === value}
             tabIndex={destination === value ? 0 : -1}
             onClick={() => chooseDestination(value)}
@@ -425,12 +374,6 @@ export function ApiKeyList({
         <div className="banner warn" role="status">
           <Icon name="alert" />
           <span>{t("config.stale")}</span>
-        </div>
-      ) : null}
-      {destination === "codex" && ccsNotice != null ? (
-        <div className="banner ok" role="status">
-          <Icon name="link" />
-          <span>{t("config.ccsSent")}</span>
         </div>
       ) : null}
       {writeReport && reportMessage && (destination === "codex" || writeReport.outcome === "recovery_required") ? (
@@ -526,7 +469,7 @@ export function ApiKeyList({
               t(destination === "codex" && keys.items.length > 0 ? "config.codexKeysEmpty" : "config.empty")}</span>
           </div>
         ) : (
-          <div className="api-key-table">
+          <div className="api-key-table" data-destination={destination}>
           <div className="api-key-columns" aria-hidden="true">
             <span>{zh ? "密钥 / 分组" : "Key / group"}</span>
             <span>{zh ? "状态" : "Status"}</span>
@@ -536,8 +479,6 @@ export function ApiKeyList({
           </div>
           <ul className="api-key-list">
             {visibleKeys.map((key) => {
-              const importing = importingId === key.id;
-              const writing = writingId === key.id;
               const expiry = formatExpiry(key.expiresAt, lang, t("config.noExpiry"));
               const quota = key.quota <= 0
                 ? t("config.unlimited")
@@ -560,48 +501,26 @@ export function ApiKeyList({
                     <div><dt>{t("config.expiry")}</dt><dd>{expiry}</dd></div>
                   </dl>
                   <div className="api-key-actions">
-                    {destination !== "workbuddy" && key.actionable && (
+                    {destination === "traecode" && key.actionable && (
                       <button
                         className="btn ghost"
                         type="button"
-                        disabled={keys.stale || writingId != null}
+                        disabled={keys.stale}
                         onClick={() => setInspectionKey(key)}
                       >
                         <Icon name="scan" />
                         {t("config.inspect")}
                       </button>
                     )}
-                    {destination === "codex" ? (
-                      <button
-                        className="btn ghost"
-                        type="button"
-                        disabled={keys.stale || !key.actionable || importingId != null}
-                        onClick={() => void importCcs(key.id)}
-                      >
-                        <Icon name={importing ? "loader" : "link"} />
-                        {t(importing ? "config.importingCcs" : "config.importCcs")}
-                      </button>
-                    ) : null}
                     <button
-                      className={destination === "codex" ? "btn" : "btn api-key-main"}
+                      className="btn api-key-main"
                       type="button"
-                      disabled={keys.stale || !key.actionable || modelImportKey != null || writingId != null}
+                      disabled={keys.stale || !key.actionable || modelImportKey != null}
                       onClick={() => setModelImportKey(key)}
                     >
-                      <Icon name="download" />
+                      <Icon name={destination === "codex" ? "wrench" : "download"} />
                       {t(MODEL_ACTIONS[destination])}
                     </button>
-                    {destination === "codex" && codexModels[key.id]?.length !== 0 ? (
-                      <button
-                        className="btn api-key-main"
-                        type="button"
-                        disabled={keys.stale || !key.actionable || writingId != null || !codexModels[key.id]?.length}
-                        onClick={() => setConfirmKey(key)}
-                      >
-                        <Icon name={writing ? "loader" : "wrench"} />
-                        {t(writing ? "config.writingLocal" : "config.writeLocal")}
-                      </button>
-                    ) : null}
                   </div>
                 </li>
               );
@@ -623,48 +542,17 @@ export function ApiKeyList({
         ) : null}
       </div>
 
-      {destination !== "workbuddy" && inspectionKey && !keys.stale && visibleKeys.includes(inspectionKey) && (
+      {destination === "traecode" && inspectionKey && !keys.stale && visibleKeys.includes(inspectionKey) && (
         <ConfigInspectionSheet
           apiKey={inspectionKey}
           destination={destination}
-          availableModels={codexModels[inspectionKey.id]}
           onClose={() => setInspectionKey(null)}
           onConfigure={() => {
             setInspectionKey(null);
-            if (destination === "codex") setConfirmKey(inspectionKey);
-            else setModelImportKey(inspectionKey);
+            setModelImportKey(inspectionKey);
           }}
         />
       )}
-
-      <Sheet
-        open={confirmKey != null}
-        onDismiss={() => setConfirmKey(null)}
-        labelledBy={confirmTitleId}
-        describedBy={confirmBodyId}
-        initialFocus="dismiss"
-        centeredInExpanded
-      >
-        <h3 id={confirmTitleId}>{t("config.confirm.title")}</h3>
-        <div id={confirmBodyId}>
-          <p>{t("config.confirm.body")}</p>
-          <p>{t("config.confirm.closeWarning")}</p>
-        </div>
-        <div className="row2 sheet-actions">
-          <button className="btn ghost" type="button" data-sheet-dismiss onClick={() => setConfirmKey(null)}>
-            {t("config.confirm.cancel")}
-          </button>
-          <button
-            className="btn primary"
-            type="button"
-            data-sheet-primary
-            disabled={keys.stale}
-            onClick={() => confirmKey && void writeLocal(confirmKey)}
-          >
-            {t("config.confirm.action")}
-          </button>
-        </div>
-      </Sheet>
 
       {modelImportKey ? (
         <ModelImportSheet
@@ -672,6 +560,8 @@ export function ApiKeyList({
           apiKey={modelImportKey}
           onClose={() => setModelImportKey(null)}
           onCodexReport={(keyId, report) => {
+            setActionError(null);
+            setRestartFailed(false);
             setWriteReport(report);
             setModelImportKey(null);
             if (report.outcome === "committed") {

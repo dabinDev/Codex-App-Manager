@@ -60,6 +60,19 @@ describe("API configuration IPC", () => {
     expect(JSON.stringify(invokeMock.mock.calls)).not.toContain("sk-secret");
   });
 
+  it("requests the current Codex default only for the write panel and preserves backend order", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const available = ["gpt-6.3-astra", "gpt-6.1-sol"];
+    const preferred = ["gpt-6.1-sol", "gpt-6.3-astra"];
+    invokeMock.mockResolvedValueOnce(available).mockResolvedValueOnce(preferred);
+    await expect(managerApi.apiConfigModels(41)).resolves.toEqual(available);
+    await expect(managerApi.apiConfigModels(41, true)).resolves.toEqual(preferred);
+    expect(invokeMock.mock.calls).toEqual([
+      ["api_config_models", { keyId: 41 }],
+      ["api_config_models", { keyId: 41, preferCurrent: true }],
+    ]);
+  });
+
   it("uses only the chosen key ID and model IDs for WorkBuddy and rejects inconsistent results", async () => {
     window.__TAURI_INTERNALS__ = {};
     const models = ["grok-4", "gemini-2.5-pro"];

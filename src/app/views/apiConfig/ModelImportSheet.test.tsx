@@ -270,6 +270,7 @@ describe("ModelImportSheet", () => {
       </I18nProvider></ThemeProvider>,
     );
     const selector = await screen.findByRole("combobox");
+    expect(managerApi.apiConfigModels).toHaveBeenCalledWith(KEY.id, true);
     expect(selector).toHaveValue("gpt-6.1-sol");
     const user = userEvent.setup();
     await user.selectOptions(selector, "gpt-5.5");
@@ -282,7 +283,7 @@ describe("ModelImportSheet", () => {
     }
     expect(api.apiConfigTraeCodeModels).not.toHaveBeenCalled();
     await user.click(screen.getByRole("checkbox"));
-    await user.click(screen.getByRole("button", { name: /Import to Codex/i }));
+    await user.click(screen.getByRole("button", { name: "Back up and replace" }));
     expect(managerApi.apiConfigImportCodex).toHaveBeenCalledWith(KEY.id, ["gpt-6.1-sol", "gpt-5.5"], "gpt-5.5");
   });
 });

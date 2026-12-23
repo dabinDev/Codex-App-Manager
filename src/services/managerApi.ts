@@ -987,11 +987,12 @@ export const managerApi = {
     if (!hasTauriRuntime()) return desktopRequired();
     return invoke<ApiConfigKeyList>("api_config_keys").then(guardApiConfigKeys);
   },
-  apiConfigModels(keyId: number): Promise<string[]> {
+  apiConfigModels(keyId: number, preferCurrent = false): Promise<string[]> {
     if (!hasTauriRuntime()) return desktopRequired();
     const invalid = modelImportRequestError(keyId);
     if (invalid) return Promise.reject(invalid);
-    return invoke<string[]>("api_config_models", { keyId }).then(guardApiConfigModels);
+    return invoke<string[]>("api_config_models", preferCurrent ? { keyId, preferCurrent } : { keyId })
+      .then(guardApiConfigModels);
   },
   apiConfigTraeCodeModels(keyId: number): Promise<string[]> {
     if (!hasTauriRuntime()) return desktopRequired();

@@ -28,7 +28,7 @@ export function ConfigInspectionSheet({ apiKey, destination, availableModels, on
   destination: Exclude<ApiConfigDestination, "workbuddy">;
   availableModels?: string[];
   onClose: () => void;
-  onConfigure: () => void;
+  onConfigure?: () => void;
 }) {
   const { t, lang } = useI18n();
   const title = useId();
@@ -117,9 +117,9 @@ export function ConfigInspectionSheet({ apiKey, destination, availableModels, on
       <div className="sheet-actions inspection-actions">
         <button type="button" className="btn ghost" data-sheet-dismiss onClick={onClose}>{t("config.inspectClose")}</button>
         <button type="button" className="btn" disabled={reading} onClick={retry}>{t("config.inspectAgain")}</button>
-        {report && !locked && (!codex || needsConfiguration) && (
+        {report && !locked && onConfigure && (
           <button className="btn" type="button" onClick={onConfigure}>
-            {t(codex ? "config.writeLocal" : "config.chooseTraeCodeModels")}
+            {t("config.chooseTraeCodeModels")}
           </button>
         )}
       </div>

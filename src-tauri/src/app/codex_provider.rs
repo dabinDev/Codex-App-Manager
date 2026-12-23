@@ -232,7 +232,24 @@ pub fn write_provider_files(
     )
 }
 
-/// Use this key's current GPT catalog, retaining the user's default when it is still available.
+/// The picker only needs a preference, not credentials or a full inspection.
+pub fn prioritize_local_model(models: &mut [String]) {
+    let Some(home) = crate::app::paths::codex_home_dir() else {
+        return;
+    };
+    let path = home.join("config.toml");
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024) {
+        return;
+    }
+    let Ok(contents) = fs::read(path) else { return };
+    if let Some(index) = crate::app::codex_model_config::preferred_model(models, &contents)
+        .and_then(|id| models.iter().position(|model| model == id))
+    {
+        models[..=index].rotate_right(1);
+    }
+}
+
+/// Use this key's current GPT catalog, retaining a compatible default if possible.
 pub fn write_available_provider_files(
     permit: ProviderWritePermit,
     api_key: &str,
@@ -258,18 +275,9 @@ pub fn write_available_provider_files(
     };
     let preferred = existing
         .as_deref()
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| toml::from_str::<toml::Value>(text).ok())
-        .and_then(|config| {
-            let profile = config.get("profile").and_then(toml::Value::as_str);
-            let model = profile
-                .and_then(|profile| config.get("profiles")?.get(profile)?.get("model"))
-                .or_else(|| config.get("model"))?;
-            model.as_str().map(str::to_owned)
-        })
-        .filter(|model| models.contains(model))
-        .unwrap_or(fallback);
-    write_model_provider_files(permit, api_key, &models, &preferred, codex_was_running)
+        .and_then(|bytes| crate::app::codex_model_config::preferred_model(&models, bytes))
+        .unwrap_or(&fallback);
+    write_model_provider_files(permit, api_key, &models, preferred, codex_was_running)
 }
 
 pub fn write_provider_files_at(

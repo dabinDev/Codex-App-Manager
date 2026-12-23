@@ -183,6 +183,9 @@
   .api-key-table {
     --key-columns: minmax(136px, 1.4fr) minmax(89px, .7fr) minmax(74px, .72fr) minmax(98px, .8fr) minmax(434px, 2.7fr);
   }
+  .api-key-table[data-destination="codex"] {
+    --key-columns: minmax(136px, 1.6fr) minmax(89px, .85fr) minmax(74px, .9fr) minmax(98px, .9fr) minmax(174px, 1fr);
+  }
   .api-config-view .api-key-row, .api-key-columns { grid-template-columns: var(--key-columns); }
   .api-key-columns {
     display: grid;
@@ -214,6 +217,8 @@
 }
 .api-config-view .api-model-sheet { gap: 10px; overflow: visible; }
 .api-config-view .api-model-sheet-heading p { font-size: var(--fs-sm); color: var(--text-soft); }
+.api-model-sheet-heading:has(> .linkbtn) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.api-model-write-hint { margin: 0; color: var(--text-soft); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .api-model-default { display: flex; align-items: center; gap: 12px; color: var(--text-soft); font-size: var(--fs-sm); }
 .api-model-default select { flex: 1; width: 100%; min-width: 0; }
 .api-model-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
