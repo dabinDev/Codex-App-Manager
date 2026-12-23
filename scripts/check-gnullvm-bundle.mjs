@@ -75,7 +75,7 @@ function installSection(nsi) {
 // Inspect Tauri's generated Section Install, not the template or loose target DLLs.
 export function verifyGnullvmBundle(brand, root = process.cwd()) {
   if (!Object.hasOwn(presets, brand)) throw new Error("Expected acid-orange or rotten-tomato");
-  const { ProductName, ServiceUrl } = presets[brand];
+  const { ProductName, ServiceUrl, FrontendLogo } = presets[brand];
   const nsi = readFileSync(join(root, release, "nsis/x64/installer.nsi"), "utf8")
     .replaceAll("\\", "/").replace(/\/\*[\s\S]*?\*\//g, "");
   const source = nsi.match(/^!define\s+MAINBINARYSRCPATH\s+"([^"]+)"/m)?.[1];
@@ -131,10 +131,12 @@ export function verifyGnullvmBundle(brand, root = process.cwd()) {
 
   // Read printable markers directly. A static devUrl may remain in release builds.
   const binary = readX64(join(root, main), false).toString("latin1");
+  const logoName = FrontendLogo.split("/").at(-1).replace(/\.png$/, "");
+  const logos = [...binary.matchAll(/\/assets\/([\w-]+-logo)-[\w-]+\.png/g)].map(m => m[1]);
   const services = [...binary.matchAll(/CAM_SERVICE_V1=([^\0]{1,512})\0/g)].map(m => m[1]);
   if (!binary.includes("/index.html") || !/\/assets\/index-[\w-]+\.js/.test(binary) ||
       !/\/assets\/bootstrap-[\w-]+\.js/.test(binary) ||
-      !/\/assets\/orange-logo-[\w-]+\.png/.test(binary) ||
+      !logos.includes(logoName) || logos.some(name => name !== logoName) ||
       !services.length || services.some(url => url !== ServiceUrl)) {
     throw new Error(`Missing embedded renderer, brand logo or ${ServiceUrl}`);
   }

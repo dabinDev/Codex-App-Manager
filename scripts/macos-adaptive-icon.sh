@@ -16,6 +16,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ICON_SRC="$ROOT/assets/icon.icon"
+BRAND_LOGO="$ROOT/$(node -p 'require(process.argv[1]).icons.frontend.light' "$ROOT/brand.config.json")"
 PRODUCT_NAME="$(
   node -e '
     const fs = require("node:fs");
@@ -40,7 +41,7 @@ fi
 # artwork with Xcode 26+. Otherwise compile live when possible. Older Xcode
 # runners keep Tauri's branded .icns fallback instead of injecting stale art.
 PREBUILT="$ROOT/src-tauri/macos/Assets.car"
-if [ -f "$PREBUILT" ]; then
+if [ -f "$PREBUILT" ] && cmp -s "$BRAND_LOGO" "$ICON_SRC/Assets/logo.png"; then
   echo "→ using prebuilt Assets.car ($PREBUILT)"
   cp "$PREBUILT" "$APP/Contents/Resources/Assets.car"
 else
@@ -52,9 +53,17 @@ else
     echo "warning: Xcode 26+ unavailable; keeping the branded static .icns fallback." >&2
     exit 0
   fi
+  # The icon composer layer below references logo.png. Do not rename SVG or WebP bytes.
+  if [[ "$(od -An -N8 -tx1 "$BRAND_LOGO" | tr -d '[:space:]')" != 89504e470d0a1a0a ]]; then
+    echo "warning: non-PNG frontend logo; keeping the branded static .icns fallback." >&2
+    exit 0
+  fi
   echo "→ compiling $ICON_SRC with actool (needs Xcode 26+)"
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
+  cp -R "$ICON_SRC" "$TMP/icon.icon"
+  ICON_SRC="$TMP/icon.icon"
+  cp "$BRAND_LOGO" "$ICON_SRC/Assets/logo.png"
   xcrun actool "$ICON_SRC" \
     --compile "$TMP" \
     --app-icon icon \

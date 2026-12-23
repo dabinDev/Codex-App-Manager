@@ -172,7 +172,21 @@ export function StudioImagePreview({ covers, selected, references = [], size, re
       {result && !pendingLabel && <ResultActions key={result.revision} result={result} copy={copy} editDisabled={editDisabled} onEdit={onEdit} />}
       {result && !pendingLabel && <small className="studio-note">{copy.sessionOnly}</small>}
       {!pendingLabel && !result && !hasInputs && <div className="studio-empty-preview">
-        <div className="studio-blank-canvas" data-size={size} aria-hidden="true"><Icon name="image" /></div>
+        <div className="studio-blank-canvas" data-size={size} aria-hidden="true">
+          <svg viewBox="0 0 144 112" fill="none" focusable="false">
+            <g stroke="#2d6557" strokeWidth="2" strokeLinejoin="round">
+              <rect x="29" y="26" width="93" height="68" rx="8" fill="#ffdfab" transform="rotate(10 75 60)" />
+              <g transform="rotate(-7 63 53)">
+                <rect x="16" y="18" width="93" height="68" rx="8" fill="#e4f2ec" />
+                <circle cx="79" cy="38" r="9" fill="#fa986d" stroke="none" />
+                <path d="m17 65 22-21q5-5 10 0l39 41H25q-9 0-8-8Z" fill="#a1d3b8" />
+                <path d="m46 85 32-30q5-5 10 0l21 20q0 11-9 10Z" fill="#519b83" />
+              </g>
+            </g>
+            <path d="M122 5q0 15 13 15-13 0-13 15 0-15-13-15 13 0 13-15Z" fill="#e78639" />
+            <path d="M14 88v12M8 94h12m79-84v8m-4-4h8" stroke="#67ad91" strokeWidth="3" strokeLinecap="round" />
+          </svg>
+        </div>
         <span>{copy.emptyPreview}</span>
         <div>
           {onBrowse && <button type="button" className="mini-action" onClick={onBrowse}><Icon name="grid" />{copy.library}</button>}

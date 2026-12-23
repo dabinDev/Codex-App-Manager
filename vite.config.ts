@@ -1,7 +1,10 @@
+import { resolve } from "node:path";
+
 import react from "@vitejs/plugin-react";
 import { loadEnv } from "vite";
 import { configDefaults, defineConfig } from "vitest/config";
 
+import brand from "./brand.config.json" with { type: "json" };
 import pkg from "./package.json" with { type: "json" };
 
 export default defineConfig(({ mode }) => {
@@ -13,7 +16,22 @@ export default defineConfig(({ mode }) => {
   ).trim();
 
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      {
+        name: "brand-favicon",
+        transformIndexHtml: {
+          order: "pre",
+          handler: (html) => html.replace("%BRAND_LOGO%", "/" + brand.icons.frontend.light + "?no-inline"),
+        },
+      },
+    ],
+    resolve: {
+      alias: {
+        "@brand/light.png": resolve(import.meta.dirname, brand.icons.frontend.light),
+        "@brand/dark.png": resolve(import.meta.dirname, brand.icons.frontend.dark),
+      },
+    },
     define: {
       "import.meta.env.VITE_APP_VERSION": JSON.stringify(pkg.version),
       "import.meta.env.VITE_BRAND_SERVICE_NAME": JSON.stringify(serviceName),

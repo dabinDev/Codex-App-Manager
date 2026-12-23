@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { UserRound } from "lucide-react";
 
 import { errorCode, managerApi } from "../../../services/managerApi";
 import type {
@@ -14,6 +15,7 @@ import { currentPlatform } from "../../platform";
 import { apiConfigErrorText, apiConfigWarningText } from "./errors";
 import { isGptModel, ModelImportSheet, supportsModelImport } from "./ModelImportSheet";
 import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
+import { DestinationIcon } from "./DestinationIcon";
 
 const PAGE_SIZE = 20;
 const NO_MODELS: Record<number, string[]> = {};
@@ -309,12 +311,13 @@ export function ApiKeyList({
   return (
     <section className="api-config-connected">
       <header className="api-config-connection">
+        <span className="api-account-mark" aria-hidden="true"><UserRound /></span>
         <div className="api-config-connection-copy">
+          <strong title={session.email ?? undefined}>{session.email}</strong>
           <span className={`api-config-connection-state${interrupted ? " interrupted" : ""}`}>
             <span className={`dot${interrupted ? "" : " live"}`} aria-hidden="true" />
             {t(interrupted ? "config.interrupted" : "config.connected")}
           </span>
-          <strong title={session.email ?? undefined}>{session.email}</strong>
           <span>{t("config.service")}</span>
         </div>
         <button
@@ -359,6 +362,7 @@ export function ApiKeyList({
               document.getElementById(`${destinationId}-${next}`)?.focus();
             }}
           >
+            <DestinationIcon destination={value} />
             {t(DESTINATION_LABELS[value])}
           </button>
         ))}
@@ -492,10 +496,11 @@ export function ApiKeyList({
               return (
                 <li className="api-key-row" data-testid={`api-key-${key.id}`} key={key.id}>
                   <div className="api-key-heading">
+                    <span className="api-key-glyph" aria-hidden="true"><Icon name="key" /></span>
                     <div>
                       <strong title={key.name}>{key.name}</strong>
                       {key.groupName && <span title={key.groupName}>{key.groupName}</span>}
-                      <code className="api-key-masked" dir="ltr">{key.maskedKey}</code>
+                      <code className="api-key-masked" dir="ltr" title={key.maskedKey}>{key.maskedKey}</code>
                     </div>
                   </div>
                   <div className="api-key-tags">
@@ -511,11 +516,13 @@ export function ApiKeyList({
                       <button
                         className="btn ghost"
                         type="button"
+                        aria-label={t("config.inspect")}
+                        title={t("config.inspect")}
                         disabled={keys.stale}
                         onClick={() => setInspectionKey(key)}
                       >
                         <Icon name="scan" />
-                        {t("config.inspect")}
+                        <span>{t("config.inspect")}</span>
                       </button>
                     )}
                     <button

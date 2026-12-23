@@ -51,7 +51,7 @@ describe("brand configuration", () => {
   });
 
   it("bundles both configured frontend logos", () => {
-    expect(BRAND_LOGO_LIGHT).toBeTruthy();
-    expect(BRAND_LOGO_DARK).toBeTruthy();
+    expect(BRAND_LOGO_LIGHT).toBe("/" + BRAND.icons.frontend.light);
+    expect(BRAND_LOGO_DARK).toBe("/" + BRAND.icons.frontend.dark);
   });
 });

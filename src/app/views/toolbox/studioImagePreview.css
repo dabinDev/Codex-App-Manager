@@ -112,19 +112,25 @@
   font-size: var(--fs-sm);
 }
 .studio-empty-preview > div:last-child { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; }
+.studio-preview:has(.studio-blank-canvas) {
+  background-image: radial-gradient(color-mix(in srgb, var(--text-faint) 13%, transparent) .8px, transparent .9px);
+  background-size: 14px 14px;
+}
 .studio-blank-canvas {
   display: grid;
   place-items: center;
   width: min(55cqi, 25vh);
   aspect-ratio: 1;
-  border: 1px dashed var(--line-2);
-  border-radius: 5px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
   background: var(--surface);
-  color: var(--text-faint);
+  box-shadow: 0 9px 20px -8px var(--shadow-2), var(--elev-1);
 }
 .studio-blank-canvas[data-size="1536x1024"] { width: min(72cqi, 35vh); aspect-ratio: 3/2; }
 .studio-blank-canvas[data-size="1024x1536"] { width: min(44cqi, 20vh); aspect-ratio: 2/3; }
-.studio-blank-canvas .cam-icon { width: 34px; height: 34px; }
+.studio-blank-canvas svg { width: 72%; max-height: 74%; }
+.studio-empty-preview > span { color: var(--text-soft); font-size: var(--fs-body); font-weight: 550; }
+.studio-empty-preview .mini-action { padding: 7px 11px; background: var(--surface); border-color: var(--line); }
 .studio-generation-spinner {
   width: 32px;
   height: 32px;

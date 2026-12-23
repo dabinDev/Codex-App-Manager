@@ -8,7 +8,7 @@ import { verifyGnullvmBundle } from "./check-gnullvm-bundle.mjs";
 const release = "target/x86_64-pc-windows-gnullvm/release";
 const program = "codex-app-manager.exe";
 const url = "https://tomato.beinai.cc";
-const markers = `http://127.0.0.1:1420 /index.html /assets/index-a5F.js /assets/bootstrap-b3r.js /assets/orange-logo-X_1.png CAM_SERVICE_V1=${url}\0`;
+const markers = `http://127.0.0.1:1420 /index.html /assets/index-a5F.js /assets/bootstrap-b3r.js /assets/tomato-logo-X_1.png CAM_SERVICE_V1=${url}\0`;
 const installer = [
   '!define PRODUCTNAME "烂番茄安装器"',
   `!define MAINBINARYSRCPATH "/build root/${release}/${program}"`,
@@ -45,10 +45,10 @@ function pe(dll, machine = 0x8664) {
 }
 
 let root;
-function fixture(nsi = installer, text = markers) {
+function fixture(nsi = installer, text = markers, brand = "rotten-tomato") {
   writeFileSync(join(root, release, "nsis/x64/installer.nsi"), nsi);
   writeFileSync(join(root, release, program), Buffer.concat([pe(false), Buffer.from(text)]));
-  return verifyGnullvmBundle("rotten-tomato", root);
+  return verifyGnullvmBundle(brand, root);
 }
 
 beforeEach(() => {
@@ -77,7 +77,15 @@ it("rejects incidental service URLs and conflicting configured services", () => 
   expect(() => fixture(installer, markers.replace("CAM_SERVICE_V1=", ""))).toThrow(/embedded/);
 });
 
-it.each(["/index.html", "/assets/index-a5F.js", "/assets/bootstrap-b3r.js", "/assets/orange-logo-X_1.png", url])(
+it("requires just the selected brand's logo in each build", () => {
+  const wrong = markers.replace("tomato-logo", "orange-logo");
+  expect(() => fixture(installer, wrong)).toThrow(/embedded/);
+  expect(() => fixture(installer, wrong + markers)).toThrow(/embedded/);
+  const acid = "https://token.cylonai.cn";
+  expect(fixture(installer.replace("烂番茄", "酸橘子"), wrong.replace(url, acid), "acid-orange")).toBe(acid);
+});
+
+it.each(["/index.html", "/assets/index-a5F.js", "/assets/bootstrap-b3r.js", "/assets/tomato-logo-X_1.png", url])(
   "rejects a binary without %s",
   marker => expect(() => fixture(installer, markers.replace(marker, ""))).toThrow(/embedded/),
 );

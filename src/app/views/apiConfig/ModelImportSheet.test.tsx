@@ -156,12 +156,14 @@ describe("ModelImportSheet", () => {
     expect(write).toHaveBeenCalledWith(KEY.id, ["grok-4"], false);
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("alert")).toHaveTextContent(/登录.*自定义模型.*重试/);
+    expect(screen.getByRole("alert")).toHaveFocus();
     expect(screen.queryByText(/private details/)).toBeNull();
     expect(selection).toBeChecked();
     await user.click(screen.getByRole("button", { name: "查看 TraeCode 导入" }));
     expect(probe).toHaveBeenCalledTimes(2);
     expect(write).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("alert")).toHaveTextContent(/重启 TraeCode.*本地调试.*模型列表/);
+    expect(screen.getByRole("alert")).toHaveFocus();
     await user.click(screen.getByRole("button", { name: /重启.*导入/ }));
     expect(write).toHaveBeenLastCalledWith(KEY.id, ["grok-4"], true);
     expect(await screen.findByText(/已导入 1 个模型/)).toBeVisible();

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LockKeyhole, Mail } from "lucide-react";
 
+import { BRAND_LOGO_DARK, BRAND_LOGO_LIGHT } from "../../brand";
 import { Icon } from "../../icons";
 import { useI18n } from "../../i18n";
 import { apiConfigErrorText, apiConfigWarningText } from "./errors";
@@ -136,7 +137,8 @@ export function ApiLoginForm({
     <section className="api-config-login" aria-labelledby="api-config-login-title">
       <div className="api-config-login-heading">
         <span className="api-config-login-mark" aria-hidden="true">
-          <Icon name="key" />
+          <img className="api-login-brand-light" src={BRAND_LOGO_LIGHT} alt="" draggable={false} />
+          <img className="api-login-brand-dark" src={BRAND_LOGO_DARK} alt="" draggable={false} />
         </span>
         <div>
           <h1 id="api-config-login-title">{t("config.login")}</h1>

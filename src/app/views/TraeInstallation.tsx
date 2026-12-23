@@ -163,15 +163,15 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
       </h2>
       <p role="status">{copy[status]}</p>
       <div className="trae-actions">
-        {status === "installed" && onConfigure && (
-          <button className="btn primary" disabled={disabled} onClick={onConfigure}><Icon name="key" />{copy.configure}</button>
-        )}
         {details && <button className="btn ghost" disabled={disabled || download === "opening"} aria-label={zh ? `${details.name} 官网下载` : `${details.name} official download`} title={details.website} onClick={() => void openDownload()}>
           {zh ? "官网下载" : "Official download"}
         </button>}
         {status !== "checking" && status !== "installing" && status !== "unsupported" && status !== "desktop" && (
           <button className="btn ghost icon-only" disabled={disabled} aria-label={details ? `${copy.retry} · ${name}` : copy.retry} title={copy.retry}
             onClick={() => { setStatus("checking"); setRevision((value) => value + 1); }}><Icon name="refresh" /></button>
+        )}
+        {status === "installed" && onConfigure && (
+          <button className="btn primary" disabled={disabled} onClick={onConfigure}><Icon name="key" />{copy.configure}</button>
         )}
         {(status === "ready" || status === "installing" || status === "winget" || status === "failed") && (
           <button className="btn install-command" disabled={disabled || status === "installing"} onClick={() => void install()}

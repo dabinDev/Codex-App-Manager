@@ -47,7 +47,7 @@ import {
 import { mib, fmtDateTime } from "../format";
 import { samePath, normalizePath } from "../paths";
 import { useHomeMotion } from "../motion";
-import { HomeProductTitle, HomeInstallationDetails } from "./HomeWorkspace";
+import { HomeDevice, HomeProductTitle, HomeInstallationDetails } from "./HomeWorkspace";
 import {
   ManagerUpdatePrompt,
   type ManagerUpdatePromptController,
@@ -1504,6 +1504,13 @@ export function WinHome({
         {actionError ? <FailureBanner failure={actionError} /> : null}
 
         <div className="home-workspace home-installers">
+          <HomeDevice
+            platform="Windows"
+            architecture={hostArchitecture}
+            source={sourceLabel}
+            settingsDisabled={locked}
+            onOpenSettings={onOpenSettings}
+          />
           <fieldset className="home-primary" disabled={locked} aria-label="OpenAI Codex">
             <HomeProductTitle />
             <section className="hero" key={scene}>
@@ -1596,11 +1603,11 @@ export function WinHome({
                   reflows under the hero. */}
               {rechecking ? (
                 <>
-                  {launchButton("primary")}
                   <button className="btn ghost" disabled>
                     <Icon name="loader" className="spinicon" />
                     {t("home.checking")}
                   </button>
+                  {launchButton("primary")}
                 </>
               ) : null}
               {!rechecking && provenanceRecoveryPending && kind !== "external" ? (
@@ -1644,7 +1651,6 @@ export function WinHome({
               ) : null}
               {!rechecking && !provenanceRecoveryPending && kind === "idle" ? (
                 <>
-                  {launchButton("primary")}
                   <button
                     className="btn ghost"
                     onClick={checkAllUpdates}
@@ -1653,6 +1659,7 @@ export function WinHome({
                     <Icon name="refresh" />
                     {t("home.recheck")}
                   </button>
+                  {launchButton("primary")}
                 </>
               ) : null}
               {!rechecking && kind === "external" ? (
@@ -1680,7 +1687,6 @@ export function WinHome({
               ) : null}
               {!rechecking && !provenanceRecoveryPending && kind === "uptodate" ? (
                 <>
-                  {launchButton("primary")}
                   <button
                     className="btn ghost"
                     onClick={checkAllUpdates}
@@ -1689,6 +1695,7 @@ export function WinHome({
                     <Icon name="refresh" />
                     {t("home.recheck")}
                   </button>
+                  {launchButton("primary")}
                 </>
               ) : null}
               {/* "请稍后重试" must come with a way to retry. When Codex is installed
@@ -1696,7 +1703,6 @@ export function WinHome({
               {!rechecking && !provenanceRecoveryPending && kind === "error" ? (
                 installed ? (
                   <>
-                    {launchButton("primary")}
                     <button
                       className="btn ghost"
                       onClick={checkAllUpdates}
@@ -1705,6 +1711,7 @@ export function WinHome({
                       <Icon name="refresh" />
                       {t("home.recheck")}
                     </button>
+                    {launchButton("primary")}
                   </>
                 ) : (
                   <button
@@ -1720,6 +1727,15 @@ export function WinHome({
             </div>
 
             <div className="home-version-controls">
+              <HomeInstallationDetails
+                installedPath={installed?.path}
+                showInstalled={Boolean(installed) && (rechecking || kind !== "loading")}
+                version={installed?.version}
+                latestVersion={updateAvailable ? plan?.latestVersion : null}
+                releaseDate={releaseDate}
+                latestReleaseDate={latestReleaseDate}
+                updateSize={updateSize}
+              />
             {!rechecking &&
             !provenanceRecoveryPending &&
             !statusFailed &&
@@ -1777,20 +1793,6 @@ export function WinHome({
               />
             ))}
           </div>
-          <HomeInstallationDetails
-            platform="Windows"
-            architecture={hostArchitecture}
-            source={sourceLabel}
-            installedPath={installed?.path}
-            showInstalled={Boolean(installed) && (rechecking || kind !== "loading")}
-            version={installed?.version}
-            latestVersion={updateAvailable ? plan?.latestVersion : null}
-            releaseDate={releaseDate}
-            latestReleaseDate={latestReleaseDate}
-            updateSize={updateSize}
-            settingsDisabled={locked}
-            onOpenSettings={onOpenSettings}
-          />
         </div>
         {children && <fieldset className="home-shortcut-controls" disabled={locked}>{children}</fieldset>}
       </div>

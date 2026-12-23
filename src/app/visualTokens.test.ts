@@ -53,22 +53,20 @@ describe("application visual tokens", () => {
   });
 
   it.each(["dark", "light"])("keeps the navigation readable in %s mode", (theme) => {
-    const rail = styles.split(':root[data-window-mode="expanded"] .rail {')[1]
-      .split("}")[0]
-      .replace("var(--rail-bg)", tokenHex(themeBlock(theme), "--rail-bg"));
-    checkContrast(rail, "--text-soft", "--surface");
-    checkContrast(rail, "--text-faint", "--surface");
-    checkContrast(rail, "--text", "--surface-2");
-    checkContrast(rail, "--accent-deep", "--accent-tint");
-    checkContrast(rail, "--ring-focus", "--surface", 3);
+    const palette = themeBlock(theme);
+    checkContrast(palette, "--text-soft", "--rail-bg");
+    checkContrast(palette, "--text-faint", "--rail-bg");
+    checkContrast(palette, "--text", "--surface");
+    checkContrast(palette, "--accent-ink", "--accent");
+    checkContrast(palette, "--ring-focus", "--rail-bg", 3);
   });
 
-  it("caps card and control radii and removes decorative background effects", () => {
-    expect(styles).toContain("--r-lg: 8px;");
-    expect(styles).toContain("--r-md: 8px;");
-    expect(styles).toContain("--r-sm: 6px;");
-    expect(styles).not.toContain("--grain:");
-    expect(styles).not.toContain("--ambient:");
+  it("distinguishes nested control, panel and modal corners without pill-shaped rectangles", () => {
+    const radii = ["sm", "md", "lg", "xl"].map(size =>
+      Number(styles.match(new RegExp(`--r-${size}:\\s*(\\d+)px`))?.[1]));
+    expect(radii[0]).toBeGreaterThanOrEqual(4);
+    expect(radii[3]).toBeLessThanOrEqual(20);
+    expect(radii.slice(1).every((radius, index) => radius > radii[index])).toBe(true);
   });
 
   it("defines every visual token referenced by the stylesheet", () => {

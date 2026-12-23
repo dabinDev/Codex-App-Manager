@@ -1,9 +1,15 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import brand from "../brand.config.json" with { type: "json" };
 
 const dist = new URL("../dist/", import.meta.url);
 const html = readFileSync(new URL("index.html", dist), "utf8");
+const favicon = html.match(/<link[^>]+rel="icon"[^>]+href="\/assets\/([^"/]+)"/);
+if (!favicon || !readFileSync(new URL("assets/" + favicon[1], dist))
+  .equals(readFileSync(new URL("../" + brand.icons.frontend.light, import.meta.url)))) {
+  throw new Error("renderer favicon does not match the active brand");
+}
 const entryMatch = html.match(/<script[^>]+type="module"[^>]+src="([^"]+)"/);
 if (!entryMatch) throw new Error("renderer entry script was not found in dist/index.html");
 

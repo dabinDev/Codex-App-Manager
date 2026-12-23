@@ -8,6 +8,12 @@ export function deriveTauri(brand, config) {
   }
   tauri.bundle.icon = [...brand.icons.bundle];
   tauri.bundle.windows.nsis.installerIcon = brand.icons.windowsInstaller;
+  if (Object.hasOwn(brand.icons, "windowsHeader")) {
+    tauri.bundle.windows.nsis.headerImage = brand.icons.windowsHeader;
+  }
+  if (Object.hasOwn(brand.icons, "windowsSidebar")) {
+    tauri.bundle.windows.nsis.sidebarImage = brand.icons.windowsSidebar;
+  }
   tauri.plugins.updater.endpoints = [...brand.sites.updater];
   return tauri;
 }
@@ -24,8 +30,14 @@ export function prepareBrand(input, config, preset) {
   for (const locale of Object.keys(brand.displayNames)) {
     brand.displayNames[locale] = profile.ProductName;
   }
-  const logo = "src/app/assets/orange-logo.png";
-  brand.icons.frontend.light = logo;
-  brand.icons.frontend.dark = logo;
+  brand.icons.frontend.light = profile.FrontendLogo;
+  brand.icons.frontend.dark = profile.FrontendLogo;
+  brand.icons.bundle = brand.icons.bundle.map(path => {
+    const managed = /^icons\/(?:tomato\/)?(32x32\.png|128x128(?:@2x)?\.png|icon\.icns|icon\.ico)$/.exec(path);
+    return managed ? profile.IconFolder + "/" + managed[1] : path;
+  });
+  brand.icons.windowsInstaller = profile.IconFolder + "/icon.ico";
+  brand.icons.windowsHeader = profile.InstallerFolder + "/header.bmp";
+  brand.icons.windowsSidebar = profile.InstallerFolder + "/sidebar.bmp";
   return { brand, tauri: deriveTauri(brand, config) };
 }

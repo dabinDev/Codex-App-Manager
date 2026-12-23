@@ -17,14 +17,14 @@
 .uninstall-location dt { color: var(--text-soft); }
 .uninstall-location dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 
-:root[data-theme="light"] img[data-product="codex"] { filter: invert(1); }
+:root[data-theme="light"] img[data-product="codex"]:not(.install-product-icon) { filter: invert(1); }
 :root[data-window-mode="expanded"] .scroll.settings-content { padding-block-start: 0; }
 .settings-content > .settings-jumps {
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
   background-color: var(--bg);
-  padding-block: 6px 0;
+  padding-block: 9px;
   flex: none;
 }
 .settings-content > .group { scroll-margin-top: 50px; }

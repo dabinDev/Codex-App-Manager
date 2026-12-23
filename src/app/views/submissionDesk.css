@@ -1,21 +1,42 @@
 .submission-desk { display: flex; flex-direction: column; gap: 14px; min-width: 0; color: var(--text); font-size: 14px; }
 .sub-desk-title, .sub-compose-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px; }
-.sub-desk-title { border-bottom: 1px solid var(--line); }
+.sub-desk-title { justify-content: space-between; }
 .submission-desk .btn { flex: 0 0 auto; width: auto; }
 .sub-desk-title h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .submission-desk h2, .submission-desk h3 { margin: 0; font-size: 15px; letter-spacing: 0; line-height: 1.4; }
 .submission-desk small { font-size: 12px; color: var(--text-soft); }
 .submission-desk svg { width: 16px; height: 16px; flex-shrink: 0; }
-.sub-sections { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
-.sub-sections button { display: inline-flex; align-items: center; gap: 7px; padding: 7px 9px 11px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-soft); cursor: pointer; font: inherit; }
-.sub-sections button[aria-current=page] { border-bottom-color: var(--accent); color: var(--accent-deep); font-weight: 650; }
-.sub-layout { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: clamp(164px, 17%, 244px) minmax(0, 1fr); overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.sub-sections {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.sub-sections button { display: inline-flex; align-items: center; gap: 7px; padding: 7px 15px; border: 1px solid transparent; border-radius: var(--r-md); background: transparent; color: var(--text-soft); cursor: pointer; font: inherit; }
+.sub-sections button[aria-current=page] {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--accent-deep);
+  font-weight: 650;
+  box-shadow: var(--elev-1);
+}
+.sub-layout { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: clamp(174px, 18%, 252px) minmax(0, 1fr); overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--elev-1); }
 .sub-heading, .sub-actions, .sub-files, .sub-attachment, .sub-preview h2 { display: flex; align-items: center; gap: 9px; }
 .sub-heading { justify-content: space-between; flex-wrap: wrap; }
 .sub-actions { justify-content: flex-end; flex-wrap: wrap; }
 .sub-drafts { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: 12px; background: var(--surface-2); border-inline-end: 1px solid var(--line); }
-.sub-drafts .sub-new-mail { width: 100%; color: var(--accent-deep); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--surface); }
-.sub-drafts .sub-new-mail:hover { background: var(--accent-tint); }
+.sub-drafts .sub-new-mail {
+  width: 100%;
+  color: var(--accent-deep);
+  font-weight: 620;
+  border-color: color-mix(in srgb, var(--accent) 25%, var(--line));
+  background: var(--accent-tint);
+}
+.sub-drafts .sub-new-mail:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent); }
 .sub-drafts > .sub-heading { gap: 4px; margin-top: 4px; }
 .sub-draft-search { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text-soft); }
 .sub-draft-search input { width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; user-select: text; }
@@ -25,24 +46,25 @@
 .sub-draft-link { width: 100%; display: flex; align-items: flex-start; text-align: start; gap: 7px; padding: 9px 7px; border: 0; border-radius: 6px; color: var(--text); background: transparent; font: inherit; cursor: pointer; }
 .sub-draft-link svg { margin-block-start: 2px; color: var(--text-soft); }
 .sub-draft-link:hover, .sub-sections button:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
-.sub-draft-link[aria-current=true] { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--accent-deep); }
+.sub-draft-link[aria-current=true] { background: var(--surface); color: var(--accent-deep); box-shadow: inset 0 0 0 1px var(--line), var(--elev-1); }
 .sub-draft-link[aria-current=true] svg { color: currentColor; }
 .sub-draft-link > span { display: grid; gap: 2px; min-width: 0; }
 .sub-draft-link small span { white-space: nowrap; }
-.sub-draft-link strong { font-size: 14px; overflow-wrap: anywhere; line-height: 1.45; }
+.sub-draft-link strong { font-size: 14px; font-weight: 590; overflow-wrap: anywhere; line-height: 1.45; }
 .sub-preview { display: grid; gap: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 16px; margin: 0; min-width: 0; }
 .sub-composer { box-sizing: border-box; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; background: var(--surface); display: flex; flex-direction: column; overflow: hidden; container: letter / inline-size; }
-.sub-compose-toolbar { flex: none; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.sub-compose-toolbar { flex: none; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .sub-compose-toolbar > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; }
 .sub-compose-fields { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; overflow-y: auto; }
 .sub-compose-main, .sub-compose-supplement { display: grid; align-content: start; min-width: 0; padding: 0 18px 14px; }
+.sub-compose-main .sub-field textarea { font-weight: 420; }
 .sub-compose-main { grid-template-rows: auto auto minmax(154px, 1fr); }
-.sub-compose-supplement { gap: 14px; padding-top: 16px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); }
+.sub-compose-supplement { gap: 17px; padding-top: 16px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); }
 .sub-recipient-line, .sub-subject-line { display: flex; align-items: center; gap: 8px; min-height: 46px; border-bottom: 1px solid var(--line); }
 .sub-recipient-line > div, .sub-subject-line .sub-field { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; flex: 1; min-width: 0; gap: 8px; }
 .sub-recipient-line > div > span, .sub-subject-line > .sub-field > span { color: var(--text-soft); font-size: 13px; }
 .sub-recipient-line strong { font-weight: 500; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.sub-recipient-line .mini-action { flex-shrink: 0; color: var(--accent-deep); }
+.sub-recipient-line .mini-action { flex-shrink: 0; color: var(--accent-deep); background: var(--accent-tint); border-color: transparent; box-shadow: none; }
 .sub-subject-line .linkbtn { width: 30px; height: 30px; display: grid; place-items: center; }
 @container letter (min-width: 674px) {
   .sub-compose-fields { grid-template-columns: minmax(0, 1fr) clamp(224px, 30%, 372px); grid-template-rows: minmax(0, 1fr); }
@@ -62,7 +84,7 @@
 .sub-meta { padding-block: 10px; border-block: 1px solid var(--line); font-size: 14px; }
 .sub-meta summary { cursor: pointer; }
 .sub-meta[open] > * + * { margin-top: 10px; }
-.sub-file-picker { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 46px; color: var(--accent-deep); background: var(--surface); border: 1px dashed var(--line-2); border-radius: 6px; cursor: pointer; overflow: hidden; }
+.sub-file-picker { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 60px; color: var(--accent-deep); background: var(--accent-tint); border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: var(--r-md); cursor: pointer; overflow: hidden; }
 .sub-file-picker:hover { border-color: var(--accent); }
 .sub-file-picker:has(:disabled) { opacity: .6; }
 .sub-file-picker input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; }

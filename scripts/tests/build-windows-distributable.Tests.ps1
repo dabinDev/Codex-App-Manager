@@ -103,11 +103,15 @@ Describe "Signed Windows distribution" {
     }
 
     It "rejects forbidden Tauri identity changes in a brand delta" {
-        $baseBrand = '{"productName":"Base","serviceName":"Base","displayNames":{"en":"Base"},"sites":{"service":"https://base.invalid","updater":["https://updates.invalid/latest.json"]},"icons":{"frontend":{"light":"old-light.png","dark":"old-dark.png"},"bundle":["icons/icon.ico"],"windowsInstaller":"icons/icon.ico"}}'
-        $actualBrand = '{"productName":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668","serviceName":"token.cylonai.cn \u00b7 OpenAI","displayNames":{"en":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668"},"sites":{"service":"https://token.cylonai.cn","updater":["https://updates.invalid/latest.json"]},"icons":{"frontend":{"light":"src/app/assets/orange-logo.png","dark":"src/app/assets/orange-logo.png"},"bundle":["icons/icon.ico"],"windowsInstaller":"icons/icon.ico"}}'
+        $baseBrand = '{"productName":"Base","serviceName":"Base","displayNames":{"en":"Base"},"sites":{"service":"https://base.invalid","updater":["https://updates.invalid/latest.json"]},"icons":{"frontend":{"light":"old-light.png","dark":"old-dark.png"},"bundle":["icons/icon.ico"],"windowsInstaller":"icons/icon.ico","windowsHeader":"installer/header.bmp","windowsSidebar":"installer/sidebar.bmp"}}'
+        $actualBrand = '{"productName":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668","serviceName":"token.cylonai.cn \u00b7 OpenAI","displayNames":{"en":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668"},"sites":{"service":"https://token.cylonai.cn","updater":["https://updates.invalid/latest.json"]},"icons":{"frontend":{"light":"src/app/assets/orange-logo.png","dark":"src/app/assets/orange-logo.png"},"bundle":["icons/icon.ico"],"windowsInstaller":"icons/icon.ico","windowsHeader":"installer/header.bmp","windowsSidebar":"installer/sidebar.bmp"}}'
         $baseTauri = '{"productName":"Base","identifier":"io.example.fixed","mainBinaryName":"fixed","app":{"windows":[{"title":"Base"}]},"bundle":{"icon":["icons/icon.ico"],"windows":{"nsis":{"installerIcon":"icons/icon.ico"}}},"plugins":{"updater":{"endpoints":["https://updates.invalid/latest.json"]}}}'
-        $tamperedTauri = '{"productName":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668","identifier":"io.attacker.changed","mainBinaryName":"fixed","app":{"windows":[{"title":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668"}]},"bundle":{"icon":["icons/icon.ico"],"windows":{"nsis":{"installerIcon":"icons/icon.ico"}}},"plugins":{"updater":{"endpoints":["https://updates.invalid/latest.json"]}}}'
+        $tamperedTauri = '{"productName":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668","identifier":"io.attacker.changed","mainBinaryName":"fixed","app":{"windows":[{"title":"\u9178\u6a58\u5b50\u5b89\u88c5\u5668"}]},"bundle":{"icon":["icons/icon.ico"],"windows":{"nsis":{"installerIcon":"icons/icon.ico","headerImage":"installer/header.bmp","sidebarImage":"installer/sidebar.bmp"}}},"plugins":{"updater":{"endpoints":["https://updates.invalid/latest.json"]}}}'
 
+        $approvedTauri = $tamperedTauri.Replace("io.attacker.changed", "io.example.fixed")
+        Assert-BrandedConfigDelta -Brand acid-orange `
+            -BaseBrandJson $baseBrand -ActualBrandJson $actualBrand `
+            -BaseTauriJson $baseTauri -ActualTauriJson $approvedTauri | Out-Null
         $message = ""
         try {
             Assert-BrandedConfigDelta -Brand acid-orange `

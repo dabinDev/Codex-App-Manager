@@ -32,16 +32,18 @@
   },
   "icons": {
     "frontend": {
-      "light": "src/app/assets/orange-logo.png",
-      "dark": "src/app/assets/orange-logo.png"
+      "light": "src/app/assets/tomato-logo.png",
+      "dark": "src/app/assets/tomato-logo.png"
     },
     "bundle": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/tomato/32x32.png",
+      "icons/tomato/128x128.png",
+      "icons/tomato/128x128@2x.png",
+      "icons/tomato/icon.icns",
+      "icons/tomato/icon.ico"
     ],
-    "windowsInstaller": "icons/icon.ico"
+    "windowsInstaller": "icons/tomato/icon.ico",
+    "windowsHeader": "installer/tomato/header.bmp",
+    "windowsSidebar": "installer/tomato/sidebar.bmp"
   }
 }

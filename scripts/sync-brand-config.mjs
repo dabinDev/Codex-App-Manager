@@ -79,6 +79,11 @@ const assetPaths = [
   ...bundleIcons.map((path) => join("src-tauri", path)),
   join("src-tauri", requiredString(brand.icons?.windowsInstaller, "icons.windowsInstaller")),
 ];
+for (const field of ["windowsHeader", "windowsSidebar"]) {
+  if (Object.hasOwn(brand.icons, field)) {
+    assetPaths.push(join("src-tauri", requiredString(brand.icons[field], `icons.${field}`)));
+  }
+}
 for (const assetPath of assetPaths) {
   requiredString(assetPath, "icon path");
   await validateAssetFile(repoRoot, assetPath);

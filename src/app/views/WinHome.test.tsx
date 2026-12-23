@@ -423,6 +423,8 @@ describe("WinHome state machine", () => {
 
   it("manually checks Codex and Manager with automatic checks disabled", async () => {
     const user = userEvent.setup();
+    const plan = deferred<WinUpdateReport>();
+    api.winPlanUpdate.mockReturnValueOnce(plan.promise);
     const manualOnly = settings({ checkOnStartup: false, periodicCheck: false });
     api.getSettings.mockResolvedValue(manualOnly);
     api.getSettingsStrict.mockResolvedValue(manualOnly);
@@ -432,9 +434,13 @@ describe("WinHome state machine", () => {
     });
     renderWinHome(true);
     const recheck = await screen.findByRole("button", { name: "重新检查" });
+    expect(recheck.nextElementSibling).toHaveAccessibleName("启动 Codex");
     expect(api.winPlanUpdate).not.toHaveBeenCalled();
     expect(api.checkManagerUpdate).not.toHaveBeenCalled();
     await user.click(recheck);
+    const checking = await screen.findByRole("button", { name: "正在检查…" });
+    expect(checking.nextElementSibling).toHaveAccessibleName("启动 Codex");
+    plan.resolve(report());
     expect(await screen.findByText("发现管理器新版本 0.5.5")).toBeInTheDocument();
     expect(await screen.findByText("有新版本", { selector: ".headline" })).toBeInTheDocument();
     expect(api.winPlanUpdate).toHaveBeenCalledTimes(1);

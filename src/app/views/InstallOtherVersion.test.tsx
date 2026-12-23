@@ -266,7 +266,8 @@ describe("InstallOtherVersionSheet", () => {
     const current = await screen.findByRole("button", { name: /26\.727\.51351/ });
     expect(current).toBeDisabled();
     expect(current).toHaveTextContent("Current");
-    expect(screen.getByRole("button", { name: /26\.806\.12001/ })).toHaveFocus();
+    const latest = screen.getByRole("button", { name: /26\.806\.12001/ });
+    await waitFor(() => expect(latest).toHaveFocus());
   });
 
   it("allows a managed portable install to repair the current version in place", async () => {

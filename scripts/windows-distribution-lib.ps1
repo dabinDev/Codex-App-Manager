@@ -36,8 +36,23 @@ function Assert-BrandedConfigDelta {
         $property.Value = $profile.ProductName
     }
     $expectedBrand.sites.service = $profile.ServiceUrl
-    $expectedBrand.icons.frontend.light = "src/app/assets/orange-logo.png"
-    $expectedBrand.icons.frontend.dark = "src/app/assets/orange-logo.png"
+    $expectedBrand.icons.frontend.light = $profile.FrontendLogo
+    $expectedBrand.icons.frontend.dark = $profile.FrontendLogo
+    $expectedBrand.icons.bundle = @($expectedBrand.icons.bundle | ForEach-Object {
+        if ($_ -cmatch '^icons/(?:tomato/)?(32x32\.png|128x128(?:@2x)?\.png|icon\.icns|icon\.ico)$') {
+            $profile.IconFolder + "/" + $Matches[1]
+        } else {
+            $_
+        }
+    })
+    $expectedBrand.icons.windowsInstaller = $profile.IconFolder + "/icon.ico"
+    foreach ($field in @("windowsHeader", "windowsSidebar")) {
+        if (-not $expectedBrand.icons.PSObject.Properties[$field]) {
+            $expectedBrand.icons | Add-Member -NotePropertyName $field -NotePropertyValue $null
+        }
+    }
+    $expectedBrand.icons.windowsHeader = $profile.InstallerFolder + "/header.bmp"
+    $expectedBrand.icons.windowsSidebar = $profile.InstallerFolder + "/sidebar.bmp"
 
     $actualBrand = $ActualBrandJson | ConvertFrom-Json
     if ((ConvertTo-CanonicalJson $actualBrand) -cne (ConvertTo-CanonicalJson $expectedBrand)) {
@@ -50,7 +65,14 @@ function Assert-BrandedConfigDelta {
         $window.title = $profile.ProductName
     }
     $expectedTauri.bundle.icon = @($expectedBrand.icons.bundle)
+    foreach ($field in @("installerIcon", "headerImage", "sidebarImage")) {
+        if (-not $expectedTauri.bundle.windows.nsis.PSObject.Properties[$field]) {
+            $expectedTauri.bundle.windows.nsis | Add-Member -NotePropertyName $field -NotePropertyValue $null
+        }
+    }
     $expectedTauri.bundle.windows.nsis.installerIcon = $expectedBrand.icons.windowsInstaller
+    $expectedTauri.bundle.windows.nsis.headerImage = $expectedBrand.icons.windowsHeader
+    $expectedTauri.bundle.windows.nsis.sidebarImage = $expectedBrand.icons.windowsSidebar
     $expectedTauri.plugins.updater.endpoints = @($expectedBrand.sites.updater)
 
     $actualTauri = $ActualTauriJson | ConvertFrom-Json

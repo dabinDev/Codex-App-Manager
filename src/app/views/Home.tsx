@@ -44,7 +44,7 @@ import { currentPlatform } from "../platform";
 import { WinHome } from "./WinHome";
 import { mib, fmtDateTime } from "../format";
 import { useHomeMotion } from "../motion";
-import { HomeProductTitle, HomeInstallationDetails } from "./HomeWorkspace";
+import { HomeDevice, HomeProductTitle, HomeInstallationDetails } from "./HomeWorkspace";
 import {
   ManagerUpdatePrompt,
   useManagerUpdatePrompt,
@@ -1092,6 +1092,12 @@ function MacHome({
         {actionError ? <FailureBanner failure={actionError} /> : null}
 
         <div className="home-workspace">
+          <HomeDevice
+            platform="macOS"
+            architecture={hostArchitecture}
+            source={sourceLabel}
+            onOpenSettings={onOpenSettings}
+          />
           <div className="home-primary">
             <HomeProductTitle />
             <section className="hero" key={scene}>
@@ -1352,6 +1358,15 @@ function MacHome({
             </div>
 
             <div className="home-version-controls">
+              <HomeInstallationDetails
+                installedPath={installed?.path}
+                showInstalled={Boolean(installed) && (rechecking || kind !== "loading")}
+                version={installedVersion}
+                latestVersion={updateAvailable ? latestVersion : null}
+                releaseDate={releaseDate}
+                latestReleaseDate={latestReleaseDate}
+                updateSize={updateSize}
+              />
             {!rechecking &&
             !statusFailed &&
             (kind === "none" ||
@@ -1397,19 +1412,6 @@ function MacHome({
               </div>
             ) : null}
           </div>
-          <HomeInstallationDetails
-            platform="macOS"
-            architecture={hostArchitecture}
-            source={sourceLabel}
-            installedPath={installed?.path}
-            showInstalled={Boolean(installed) && (rechecking || kind !== "loading")}
-            version={installedVersion}
-            latestVersion={updateAvailable ? latestVersion : null}
-            releaseDate={releaseDate}
-            latestReleaseDate={latestReleaseDate}
-            updateSize={updateSize}
-            onOpenSettings={onOpenSettings}
-          />
         </div>
         {children}
       </div>

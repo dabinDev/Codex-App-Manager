@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { errorCode, managerApi, MAX_API_CONFIG_MODELS } from "../../../services/managerApi";
 import type {
@@ -14,6 +14,7 @@ import { Icon } from "../../icons";
 import { useI18n } from "../../i18n";
 import { Sheet } from "../../Sheet";
 import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
+import { DestinationIcon } from "./DestinationIcon";
 import { apiConfigErrorText } from "./errors";
 
 const MODEL_PAGE_SIZE = 100;
@@ -65,8 +66,11 @@ function WorkBuddyReview({ apiKey, models, onEdit, onReload, onClose }: {
     <Sheet open onDismiss={onClose} dismissable={!pending} labelledBy={title} centeredInExpanded>
       <div className="api-model-sheet">
         <header className="api-model-sheet-heading">
-          <h3 id={title}>{t("config.modelsTitleWorkBuddy")}</h3>
-          <p>{apiKey.name} · <bdi>{apiKey.maskedKey}</bdi></p>
+          <DestinationIcon destination="workbuddy" />
+          <div>
+            <h3 id={title}>{t("config.modelsTitleWorkBuddy")}</h3>
+            <p>{apiKey.name} · <bdi>{apiKey.maskedKey}</bdi></p>
+          </div>
         </header>
         {report ? (
           <div className="api-model-result committed" role="status">
@@ -141,6 +145,7 @@ export function ModelImportSheet({
   const [traeProbe, setTraeProbe] = useState<TraeCodeProbe | null>(null);
   const [traeReport, setTraeReport] = useState<TraeCodeImportReport | null>(null);
   const [reviewingWorkBuddy, setReviewingWorkBuddy] = useState(false);
+  const noticeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!allowed) return;
@@ -187,6 +192,16 @@ export function ModelImportSheet({
     [models, selected],
   );
   const overLimit = selectedModels.length > MAX_API_CONFIG_MODELS;
+
+  // Reveal feedback after Sheet restores its keyboard trap. Keep focus on
+  // the selection controls when the user still needs to deselect models.
+  useEffect(() => {
+    const notice = noticeRef.current;
+    if (submitting || !notice) return;
+    if (!overLimit) notice.focus({ preventScroll: true });
+    notice.scrollIntoView?.({ block: "nearest" });
+  }, [submitting, traeProbe, traeReport, submitError, overLimit]);
+
   const effectiveDefault = defaultModel && selected.has(defaultModel) ? defaultModel : selectedModels[0];
   const query = search.trim().toLowerCase();
   const visibleModels = models?.filter(model => (!selectedOnly || selected.has(model)) && model.toLowerCase().includes(query));
@@ -337,17 +352,22 @@ export function ModelImportSheet({
     >
       <div className="api-model-sheet">
       <div className="api-model-sheet-heading">
+        <DestinationIcon destination={destination} />
         <div>
           <h3 id={titleId}>
             {t(MODEL_TITLES[destination])}
           </h3>
-          <p id={descriptionId}>
+          <p id={descriptionId} title={`${apiKey.name} · ${apiKey.groupName}`}>
             {apiKey.name} · {apiKey.groupName}
           </p>
         </div>
         {destination === "codex" && (
           <button className="linkbtn" type="button" disabled={submitting}
-            onClick={() => setInspectingCodex(true)}>{t("config.inspect")}</button>
+            title={t("config.inspect")} aria-label={t("config.inspect")}
+            onClick={() => setInspectingCodex(true)}>
+            <Icon name="scan" />
+            <span>{t("config.inspect")}</span>
+          </button>
         )}
       </div>
 
@@ -386,16 +406,21 @@ export function ModelImportSheet({
         {destination === "codex" && <p className="api-model-write-hint">{models.length > MAX_API_CONFIG_MODELS
           ? t("config.codexSubset", { n: models.length, max: MAX_API_CONFIG_MODELS }) : t("config.confirm.body")}</p>}
         {recommended.length > 0 && <p className="api-model-write-hint">{t("config.modelRecommendationHint")}</p>}
-        {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
-          <select className="input" value={effectiveDefault ?? ""} onChange={e => setDefaultModel(e.target.value)}
-            disabled={submitting || !selectedModels.length || overLimit}>
-            {overLimit || !selectedModels.length ? <option value={effectiveDefault ?? ""}>{effectiveDefault ?? "—"}</option> :
-              selectedModels.map(model => <option key={model}>{model}</option>)}
-          </select></label>}
-        {(destination !== "codex" || models.length > 6) && <input className="input" type="search" value={search}
-          aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
-          placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
-          onChange={e => { setSearch(e.target.value); setPage(1); }} />}
+        <div className="api-model-filters">
+          {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
+            <select className="input" value={effectiveDefault ?? ""} onChange={e => setDefaultModel(e.target.value)}
+              disabled={submitting || !selectedModels.length || overLimit}>
+              {overLimit || !selectedModels.length ? <option value={effectiveDefault ?? ""}>{effectiveDefault ?? "—"}</option> :
+                selectedModels.map(model => <option key={model}>{model}</option>)}
+            </select></label>}
+          {(destination !== "codex" || models.length > 6) && <div className="api-config-input">
+            <Icon name="search" />
+            <input className="input" type="search" value={search}
+              aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
+              placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
+              onChange={e => { setSearch(e.target.value); setPage(1); }} />
+          </div>}
+        </div>
         {visibleModels && <div className="api-model-bulk">
           {recommended.length > 0 && (
             <button type="button" className="linkbtn" disabled={submitting} onClick={restoreRecommendations}>
@@ -459,7 +484,7 @@ export function ModelImportSheet({
       ) : null}
 
       {traeProbe ? (
-        <div className="api-model-confirm" role="alert">
+        <div className="api-model-confirm" role="alert" ref={noticeRef} tabIndex={-1}>
           <strong>{t("config.traeConfirmTitle")}</strong>
           <span>
             {traeProbe.restartRequired
@@ -474,6 +499,8 @@ export function ModelImportSheet({
       {traeReport ? (
         <div
           className={`api-model-result ${traeReport.outcome}`}
+          ref={noticeRef}
+          tabIndex={-1}
           role={traeReport.outcome === "committed" ? "status" : "alert"}
         >
           <strong>
@@ -515,20 +542,22 @@ export function ModelImportSheet({
       ) : null}
 
       {submitError ? (
-        <div className="banner err" role="alert">
+        <div className="banner err" role="alert" ref={noticeRef} tabIndex={-1}>
           <Icon name="alert" />
           <span>{apiConfigErrorText(submitError, t)}</span>
         </div>
       ) : null}
 
       {overLimit && (
-        <div className="banner warn" role="alert">
+        <div className="banner warn" role="alert" ref={noticeRef}>
           <Icon name="alert" />
           <span>{t("config.workBuddySelectionLimit", {
             max: MAX_API_CONFIG_MODELS, excess: selectedModels.length - MAX_API_CONFIG_MODELS,
           })}</span>
         </div>
       )}
+      </div>
+      <footer className="api-model-footer">
       <div className="api-model-selection-count">
         <span role="status">{t("config.modelsSelected", { n: selectedModels.length })}</span>
         {pageCount > 1 && (
@@ -578,7 +607,7 @@ export function ModelImportSheet({
                     : t("config.reviewTraeCodeImport")}
         </button>
       </div>
-      </div>
+      </footer>
     </Sheet>
   );
 }

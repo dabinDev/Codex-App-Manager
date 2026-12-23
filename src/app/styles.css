@@ -1,12 +1,19 @@
+@font-face {
+  font-family: "Mona Sans";
+  src: url("/fonts/mona-sans.woff2") format("woff2");
+  font-weight: 200 900;
+  font-display: swap;
+}
+
 /* Shared desktop and compact interface tokens. */
 :root {
   --accent-2: var(--accent-deep);
-  --success: #269063;
-  --amber: #ca8b24;
-  --danger: #c54150;
+  --success: #23865f;
+  --amber: #bf7c23;
+  --danger: #bf4438;
 
-  --r-xl: 8px;
-  --r-lg: 8px;
+  --r-xl: 18px;
+  --r-lg: 14px;
   --r-md: 8px;
   --r-sm: 6px;
   --r-pill: 999px;
@@ -20,19 +27,15 @@
   --space-xl: 32px;
   --space-2xl: 48px;
 
-  /* type — rounded humanist for warmth (SF Pro Rounded on mac), system
-     fallbacks elsewhere; CJK falls to PingFang / YaHei. Mono carries the
-     "developer / Codex" voice for every technical readout. */
-  --font: -apple-system, BlinkMacSystemFont,
-    "Segoe UI Variable Display", "Segoe UI", system-ui, "PingFang SC",
-    "Microsoft YaHei", sans-serif;
+  --font: "Mona Sans", "PingFang SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", "Cascadia Code", "Cascadia Mono",
     Menlo, Consolas, monospace;
 
   /* type scale (fixed rem — this is product UI, not a marketing page) */
-  --fs-caption: 0.6875rem; /* 11 */
-  --fs-label: 0.75rem; /* 12 */
-  --fs-sm: 0.8125rem; /* 13 */
+  --fs-caption: 0.75rem; /* 12 */
+  --fs-label: 0.78125rem; /* 12.5 */
+  --fs-sm: 0.84375rem; /* 13.5 */
   --fs-body: 0.875rem; /* 14 */
   --fs-md: 0.9375rem; /* 15 */
   --fs-lg: 1rem; /* 16 */
@@ -63,23 +66,23 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --rail-bg: #0c111c;
-  --bg: #10141d;
-  --surface: #191f2b;
-  --surface-2: #202837;
-  --surface-3: #2b3548;
-  --line: #303b4d;
-  --line-2: #495972;
-  --text: #f0f4fd;
-  --text-soft: #c1cce0;
-  --text-faint: #9faec5;
-  --accent: #91b2ff;
-  --accent-hover: #adc7ff;
-  --accent-pressed: #789ff5;
-  --accent-deep: #acc6ff;
-  --accent-ink: #0c2044;
-  --tomato: #ff927f;
-  --ring-focus: #93b5ff;
+  --rail-bg: #111c1a;
+  --bg: #111816;
+  --surface: #192321;
+  --surface-2: #202e2a;
+  --surface-3: #2b3a37;
+  --line: #30403b;
+  --line-2: #475d56;
+  --text: #f1f6f2;
+  --text-soft: #cbd9d3;
+  --text-faint: #a5b9b1;
+  --accent: #84d5bc;
+  --accent-hover: #a0e2cc;
+  --accent-pressed: #6cbd9f;
+  --accent-deep: #93dfc7;
+  --accent-ink: #0b342a;
+  --tomato: #ff9984;
+  --ring-focus: #88dfc6;
   --success-2: #6bd5a6;
   --success-deep: #93deb8;
   --amber-deep: #edc27e;
@@ -92,47 +95,47 @@
   --surface-2-top: var(--surface-2);
   --surface-3-top: var(--surface-3);
   --text-strong: var(--text);
-  --accent-tint: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  --accent-tint: color-mix(in srgb, var(--accent) 9%, var(--surface));
   --success-tint: color-mix(in srgb, var(--success) 12%, var(--surface));
   --amber-tint: color-mix(in srgb, var(--amber) 12%, var(--surface));
   --danger-tint: color-mix(in srgb, var(--danger) 12%, var(--surface));
   --accent-glow: transparent;
   --hl-top: inset 0 0 transparent;
   --hl-top-strong: inset 0 0 transparent;
-  --elev-1: none;
-  --elev-2: 0 2px 6px -4px var(--shadow-1);
-  --elev-3: 0 18px 48px -18px var(--shadow-3);
+  --elev-1: 0 1px 2px var(--shadow-1);
+  --elev-2: 0 2px 4px -2px var(--shadow-2), 0 6px 16px -6px var(--shadow-1);
+  --elev-3: 0 8px 22px -10px var(--shadow-2), 0 28px 76px -22px var(--shadow-3);
 }
 
 /* ── Light — a fully-crafted peer (not an inversion) ─────────────────────── */
 [data-theme="light"] {
   color-scheme: light;
 
-  --rail-bg: #17233b;
-  --bg: #f4f6fa;
+  --rail-bg: #edf2ee;
+  --bg: #f6f7f4;
   --surface: #ffffff;
-  --surface-2: #f6f8fc;
-  --surface-3: #e9eef6;
-  --line: #e0e5ef;
-  --line-2: #c3cddd;
-  --text: #172237;
-  --text-soft: #42516b;
-  --text-faint: #586780;
-  --accent: #2856cf;
-  --accent-hover: #2049b6;
-  --accent-pressed: #163b9e;
-  --accent-deep: #204bb6;
-  --tomato: #c64b37;
+  --surface-2: #f3f6f3;
+  --surface-3: #e7eeea;
+  --line: #dee6e0;
+  --line-2: #c9d5cf;
+  --text: #1b2d28;
+  --text-soft: #425851;
+  --text-faint: #586c64;
+  --accent: #116453;
+  --accent-hover: #0c5446;
+  --accent-pressed: #09463b;
+  --accent-deep: #0f6451;
+  --tomato: #c3402b;
   --accent-ink: #ffffff;
-  --ring-focus: #3566dd;
-  --success-2: #19724e;
-  --success-deep: #12674a;
+  --ring-focus: #13836c;
+  --success-2: #187054;
+  --success-deep: #14664c;
   --amber-deep: #805312;
   --danger-2: #af3242;
-  --danger-deep: #a42a41;
-  --shadow-1: rgb(12 14 18 / 12%);
-  --shadow-2: rgb(12 14 18 / 16%);
-  --shadow-3: rgb(12 14 18 / 26%);
+  --danger-deep: #a93831;
+  --shadow-1: rgb(30 59 49 / 6%);
+  --shadow-2: rgb(30 59 49 / 12%);
+  --shadow-3: rgb(19 45 38 / 24%);
 
 }
 
@@ -167,8 +170,9 @@ body {
 #root {
   padding: var(--window-gutter-top) var(--window-gutter-x) var(--window-gutter-bottom);
 }
+button, input, select, textarea { font-family: inherit; }
+input, textarea, select { accent-color: var(--accent); }
 button {
-  font-family: inherit;
   cursor: pointer;
 }
 button:focus {
@@ -248,22 +252,13 @@ input {
   display: none;
 }
 :root[data-window-mode="expanded"] .rail {
-  --surface: var(--rail-bg);
-  --surface-2: #2a3955;
-  --line: #ffffff20;
-  --text: #f7f9ff;
-  --text-soft: #d2dbea;
-  --text-faint: #9baecc;
-  --accent-tint: #305ed6;
-  --accent-deep: #ffffff;
-  --ring-focus: #aacaff;
   display: flex;
-  flex: 0 0 clamp(178px, 15vw, 218px);
+  flex: 0 0 clamp(184px, 16vw, 224px);
   flex-direction: column;
   gap: 5px;
-  padding: 0 12px 14px;
+  padding: 0 14px 18px;
   overflow-y: auto;
-  background: var(--surface);
+  background: var(--rail-bg);
   color: var(--text);
   animation: rail-in 0.4s var(--ease-out);
   transition: opacity 0.18s var(--ease);
@@ -292,22 +287,26 @@ input {
 .rail-brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   flex: none;
-  min-height: 64px;
-  padding: 10px 4px;
-  border-block-end: 1px solid var(--line);
+  min-height: 78px;
+  padding: 12px 5px;
 }
 .rail-brand .wordmark {
   color: inherit;
-  font-weight: 650;
-  font-size: 15px;
-  letter-spacing: 0;
+  font-weight: 720;
+  font-size: 16px;
+  letter-spacing: .025em;
   line-height: 1.3;
 }
-.rail-brand .mark {
-  width: 32px;
-  height: 32px;
+.rail-brand .mark { width: 36px; height: 36px; }
+.rail-brand .mark img { filter: none; }
+.rail-brand small {
+  display: block;
+  margin-top: 3px;
+  font: 530 11px/1.3 var(--font);
+  letter-spacing: .07em;
+  color: var(--text-faint);
 }
 .rail-nav {
   display: flex;
@@ -316,24 +315,26 @@ input {
   gap: 5px;
 }
 .rail-group {
-  margin: 14px 12px 2px;
+  margin: 18px 13px 4px;
+  letter-spacing: .06em;
   color: var(--text-faint);
   font-size: var(--fs-label);
   font-weight: 550;
 }
+.rail-group:first-child { margin-block-start: 6px; }
 .rail-group:last-of-type {
   margin-block-start: auto;
   padding-block-start: 16px;
-  border-block-start: 1px solid var(--line);
+  border-block-start: 1px solid color-mix(in srgb, var(--text) 11%, transparent);
 }
 .rail-item {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 40px;
+  min-height: 43px;
   padding: 8px 12px;
   overflow-wrap: anywhere;
-  border-radius: var(--r-sm);
+  border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-soft);
@@ -344,7 +345,7 @@ input {
     border-color 0.18s var(--ease), transform 0.08s var(--ease);
 }
 .rail-item:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: var(--surface);
   color: var(--text);
 }
 .rail-item:focus-visible {
@@ -359,13 +360,14 @@ input {
 }
 .rail-item.active,
 .rail-item.active:hover:not(:disabled) {
-  background: var(--accent-tint);
-  color: var(--accent-deep);
-  font-weight: 650;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 620;
+  box-shadow: 0 2px 4px var(--shadow-1);
 }
 .rail-item svg {
-  width: 18px;
-  height: 18px;
+  width: 19px;
+  height: 19px;
   flex-shrink: 0;
 }
 @media (max-width: 999px) {
@@ -488,12 +490,12 @@ input {
   display: none;
 }
 :root[data-window-mode="expanded"] {
-  --pane-gutter: clamp(12px, 1.8vw, 36px);
+  --pane-gutter: clamp(14px, 2vw, 36px);
 }
 :root[data-window-mode="expanded"] :is(.topbar, .navbar) {
-  min-height: 44px;
+  min-height: clamp(44px, 6.6vh, 56px);
   flex-shrink: 0;
-  gap: 8px;
+  gap: 7px;
   padding: 5px 10px 5px var(--pane-gutter);
   border-bottom: 1px solid var(--line);
   background: var(--surface);
@@ -503,7 +505,7 @@ input {
 }
 :root[data-window-mode="expanded"] .desktop-home-title {
   display: inline;
-  font-size: var(--fs-body);
+  font-size: 16px;
   font-weight: 600;
 }
 :root[data-window-mode="expanded"] .scroll {
@@ -890,8 +892,8 @@ input {
   height: 18px;
 }
 .navtitle {
-  font-weight: 600;
-  font-size: var(--fs-body);
+  font-weight: 620;
+  font-size: 16px;
   padding-inline-start: 14px;
   border-inline-start: 1px solid var(--line);
 }
@@ -1144,7 +1146,7 @@ input {
 .btn {
   appearance: none;
   border: 1px solid var(--line-2);
-  background: linear-gradient(180deg, var(--surface-2-top), var(--surface-2));
+  background: var(--surface);
   color: var(--text);
   border-radius: var(--r-md);
   padding: 7px 13px;
@@ -1186,9 +1188,9 @@ input {
 }
 .btn.primary {
   background: var(--accent);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--accent) 88%, black);
   color: var(--accent-ink);
-  box-shadow: 0 1px 2px var(--shadow-1);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%), var(--elev-1);
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
@@ -1231,12 +1233,15 @@ input {
   color: var(--text-faint);
 }
 .btn.ghost {
-  background: transparent;
+  color: var(--text-soft);
+  background: var(--surface);
   border-color: var(--line-2);
   box-shadow: none;
 }
 .btn.ghost:hover:not(:disabled) {
-  background: var(--surface-2);
+  color: var(--accent-deep);
+  background: var(--accent-tint);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
   box-shadow: var(--elev-1);
 }
 .linkbtn {
@@ -4251,46 +4256,9 @@ button.row.danger:hover {
   unicode-bidi: plaintext;
 }
 
-/* ── Windows — tame the heavier system fonts ─────────────────────────────────
-   macOS renders with SF Pro Rounded + PingFang (light, refined) plus grayscale
-   antialiasing that thins type. Windows has no rounded UI face: Latin falls to
-   Segoe UI and CJK to Microsoft YaHei — both heavier — and Chromium ignores
-   `-webkit-font-smoothing` there, so ClearType makes light-on-dark text bloom.
-   Net result: the same weights look clunky ("粗笨") on Windows.
-
-   Fix without bundling a font: prefer the lighter UI optical variants, and pull
-   the explicit high weights down to ≤500 so CJK resolves to YaHei *Regular*
-   (YaHei has no semibold, so anything >500 snaps to the heavy Bold) while Segoe
-   Variable still renders a clean medium. Hierarchy then rides on size + colour.
-   Mono / number-only runs (version string, the big %) keep their weights since
-   they don't hit the YaHei problem. macOS rules above are left untouched. */
-[data-platform="windows"] {
-  --font: "Segoe UI Variable Text", "Segoe UI", system-ui,
-    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-}
-[data-platform="windows"] .wordmark,
-[data-platform="windows"] .navtitle,
-[data-platform="windows"] .navback,
-[data-platform="windows"] .btn,
-[data-platform="windows"] .row .rtitle,
-[data-platform="windows"] .install-root-copy .rtitle,
-[data-platform="windows"] .prov,
-[data-platform="windows"] .seg button,
-[data-platform="windows"] .langgrid button,
-[data-platform="windows"] .foot .gobtn,
-[data-platform="windows"] .group-h,
-[data-platform="windows"] .tag,
-[data-platform="windows"] .banner,
-[data-platform="windows"] .sheet h3 {
-  font-weight: 500;
-}
-[data-platform="windows"] .headline {
-  font-weight: 500;
-  letter-spacing: -0.012em;
-}
-[data-platform="windows"] .microcue {
-  font-weight: 450;
-}
+/* Keep weight contrast between navigation, headings and controls on Windows. */
+[data-platform="windows"] :is(.navback, .btn, .seg button, .tag) { font-weight: 540; }
+[data-platform="windows"] :is(.row .rtitle, .navtitle, .sheet h3) { font-weight: 630; }
 
 /* API model import UI */
 .sheet-frame:has(.api-model-sheet) { height: min(90%, 720px); }
@@ -4302,16 +4270,20 @@ button.row.danger:hover {
   border-bottom: 1px solid var(--line);
 }
 .settings-jumps button {
-  padding: 7px 10px;
+  padding: 7px 12px;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: var(--r-md);
   background: transparent;
   color: var(--text-soft);
   font: inherit;
   font-size: var(--fs-sm);
 }
 .settings-jumps button:hover { color: var(--accent-deep); background: var(--surface-3); }
-.settings-jumps button[aria-current] { color: var(--accent-deep); border-color: currentColor; font-weight: 600; }
+.settings-jumps button[aria-current] { background: var(--accent-tint); color: var(--accent-deep); font-weight: 640; }
+.settings-jumps { padding-bottom: 12px; }
+.settings-content .group-h { font-size: 16px; font-weight: 650; margin-block: 6px 10px; }
+.settings-content .list { box-shadow: var(--elev-1); }
+.settings-content .row { padding-block: 14px; }
 .version-picker-tools { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
 .api-config-keys-panel { display: grid; gap: var(--space-sm); min-width: 0; }
 .api-config-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; padding:3px; border:1px solid var(--line); border-radius:var(--r-sm); background:var(--surface-2); }

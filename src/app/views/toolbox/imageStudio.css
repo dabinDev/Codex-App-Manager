@@ -19,21 +19,22 @@
 }
 .studio-heading h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .studio-columns {
-  --panel-pad: clamp(12px, 1.15cqi, 20px);
+  --panel-pad: clamp(13px, 1.65cqi, 24px);
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: clamp(216px, 24%, 390px) clamp(318px, 36%, 510px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-1);
   overflow: hidden;
   background: var(--surface);
 }
 .studio-library, .studio-compose, .studio-preview { min-width: 0; min-height: 0; }
 .studio-library h2, .studio-preview h2, .studio-prompt .studio-field > span:first-child {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 650;
   line-height: 30px;
 }
@@ -68,12 +69,14 @@
   font: inherit;
   font-size: 14px;
   padding: 7px 9px;
-  border-radius: 6px;
+  border-radius: var(--r-md);
+  box-shadow: none;
   background-color: var(--surface);
 }
 .image-studio select.input, .image-studio input.input { height: 35px; padding-block: 0; }
 .image-studio select.input { cursor: pointer; color: var(--text); text-overflow: ellipsis; }
 .studio-library {
+  background: color-mix(in srgb, var(--surface-2) 46%, var(--surface));
   display: grid;
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
@@ -108,10 +111,20 @@
   align-items: center;
   gap: 9px;
   min-width: 0;
-  padding: 7px 5px;
-  border-block-end: 1px solid var(--line);
+  padding: 9px 8px;
+  border-radius: var(--r-md);
 }
-.studio-prompts li:hover { background: var(--surface-2); }
+.studio-prompts li:hover { background: var(--surface-3); }
+.studio-prompts:not([data-gallery="true"]) li:not(:has(.studio-prompt-thumb))::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 55%, var(--surface));
+}
+.studio-prompts:not([data-gallery="true"]) li:nth-child(3n+2)::before { background: var(--amber); }
+.studio-prompts:not([data-gallery="true"]) li:nth-child(3n)::before { background: var(--tomato); }
 .studio-prompts li:has([aria-pressed="true"]) {
   background: var(--accent-tint);
   border-radius: 6px;
@@ -204,6 +217,8 @@
 .studio-prompt .studio-field > span:first-child { padding-inline-end: 72px; }
 .studio-prompt-actions { position: absolute; top: 0; inset-inline-end: 0; gap: 2px; }
 .studio-prompt .input {
+  padding: 12px;
+  background: color-mix(in srgb, var(--surface-2) 55%, var(--surface));
   flex: 1 0 90px;
   min-height: 90px;
   height: 90px;

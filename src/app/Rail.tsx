@@ -39,6 +39,7 @@ export function Rail({
         </div>
         <div className="wordmark" data-app-drag>
           {t("app.name")}
+          <small data-app-drag dir="ltr">v{import.meta.env.VITE_APP_VERSION}</small>
         </div>
       </div>
       <nav className="rail-nav" aria-label={t("rail.nav")}>

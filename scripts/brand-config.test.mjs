@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -21,11 +20,6 @@ describe("brand frontend asset contract", () => {
     expect(() => validateFrontendAssetPath("src/app/assets/../secret.png")).toThrow(
       /must be below src\/app\/assets/,
     );
-  });
-
-  it("uses the same recursive asset scope at runtime", async () => {
-    const source = await readFile(join(repoRoot, "src/app/brand.ts"), "utf8");
-    expect(source).toContain('import.meta.glob("./assets/**/*"');
   });
 
   it("rejects a directory used as a frontend asset", async () => {

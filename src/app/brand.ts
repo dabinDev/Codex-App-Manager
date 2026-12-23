@@ -14,20 +14,6 @@ export function siteHost(url: string): string {
   return new URL(url).host;
 }
 
-const frontendAssets = import.meta.glob("./assets/**/*", {
-  eager: true,
-  import: "default",
-  query: "?url",
-}) as Record<string, string>;
-
-function frontendAsset(configPath: string): string {
-  const key = configPath.replace(/^src\/app\//, "./");
-  const asset = frontendAssets[key];
-  if (!asset) {
-    throw new Error(`Brand asset is not bundled: ${configPath}`);
-  }
-  return asset;
-}
-
-export const BRAND_LOGO_LIGHT = frontendAsset(BRAND.icons.frontend.light);
-export const BRAND_LOGO_DARK = frontendAsset(BRAND.icons.frontend.dark);
+// Vite resolves only the configured artwork, including nested brand assets.
+export { default as BRAND_LOGO_LIGHT } from "@brand/light.png";
+export { default as BRAND_LOGO_DARK } from "@brand/dark.png";
