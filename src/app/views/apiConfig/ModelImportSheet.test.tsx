@@ -87,6 +87,68 @@ describe("ModelImportSheet", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(3);
   });
 
+  it("clears stale TraeCode confirmation on failure and checks again before allowing a restart", async () => {
+    localStorage.setItem("cam.lang", "zh-CN");
+    const user = userEvent.setup();
+    const probe = vi.mocked(managerApi.apiConfigProbeTraeCode)
+      .mockResolvedValueOnce({ installed: true, running: true, cdpReady: true, restartRequired: false })
+      .mockResolvedValueOnce({ installed: true, running: true, cdpReady: false, restartRequired: true });
+    const write = vi.mocked(managerApi.apiConfigImportTraeCode)
+      .mockRejectedValueOnce({ code: "traecode_service_unavailable", message: "private details" })
+      .mockResolvedValueOnce({
+        outcome: "committed", removedCount: 0, addedModels: ["grok-4"],
+        failedModels: [], restarted: true, errorCode: null,
+      });
+    render(
+      <ThemeProvider><I18nProvider>
+        <ModelImportSheet destination="traecode" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+      </I18nProvider></ThemeProvider>,
+    );
+    const selection = await screen.findByRole("checkbox", { name: "grok-4" });
+    await user.click(selection);
+    const review = screen.getByRole("button", { name: "查看 TraeCode 导入" });
+    await user.click(review);
+    expect(write).not.toHaveBeenCalled();
+    await user.click(review);
+    expect(write).toHaveBeenCalledWith(KEY.id, ["grok-4"], false);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(/登录.*自定义模型.*重试/);
+    expect(screen.queryByText(/private details/)).toBeNull();
+    expect(selection).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "查看 TraeCode 导入" }));
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(/重启 TraeCode.*本地调试.*模型列表/);
+    await user.click(screen.getByRole("button", { name: /重启.*导入/ }));
+    expect(write).toHaveBeenLastCalledWith(KEY.id, ["grok-4"], true);
+    expect(await screen.findByText(/已导入 1 个模型/)).toBeVisible();
+  });
+
+  it.each([
+    [false, /start TraeCode/i, "traecode_model_cache_invalid", /model list format/i],
+    [true, /connected to the TraeCode workbench/i, "traecode_model_api_incompatible", /model API/i],
+  ] as const)("reviews the workbench without assuming model readiness (running=%s)", async (running, action, code, message) => {
+    const user = userEvent.setup();
+    vi.mocked(managerApi.apiConfigProbeTraeCode).mockResolvedValueOnce({
+      installed: true, running, cdpReady: running, restartRequired: false,
+    });
+    vi.mocked(managerApi.apiConfigImportTraeCode).mockRejectedValueOnce({ code });
+    render(
+      <ThemeProvider><I18nProvider>
+        <ModelImportSheet destination="traecode" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+      </I18nProvider></ThemeProvider>,
+    );
+    await user.click(await screen.findByRole("checkbox", { name: "grok-4" }));
+    await user.click(screen.getByRole("button", { name: "Review TraeCode import" }));
+    const confirmation = screen.getByRole("alert");
+    expect(confirmation).toHaveTextContent(action);
+    expect(confirmation).toHaveTextContent(/model list/i);
+    expect(screen.getByText(/same ID/i)).toHaveTextContent(/built-in models/i);
+    await user.click(screen.getByRole("button", { name: "Import to TraeCode" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByRole("button", { name: "Review TraeCode import" })).toBeEnabled();
+  });
+
   it("reviews WorkBuddy models from this key, retries a failed write and reports verified results", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

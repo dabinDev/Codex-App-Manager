@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -92,10 +93,31 @@ impl<T> TraeCodeCdpModelTransport<T> {
     }
 }
 
+impl<T: TraeCodeScriptCaller> TraeCodeCdpModelTransport<T> {
+    async fn wait_for_models(
+        &self,
+        timeout: Duration,
+    ) -> Result<Vec<TraeCodeModelRecord>, TraeCodeError> {
+        // A visible workbench can precede TRAE's service registration. Retry
+        // only this credential-free read, never a delete, add or refresh.
+        tokio::time::timeout(timeout, async {
+            loop {
+                let result = self.cdp.call_script("list", Vec::new()).await?;
+                match result.get("status").and_then(Value::as_str) {
+                    Some("initializing") => tokio::time::sleep(Duration::from_millis(500)).await,
+                    Some("incompatible") => return Err(TraeCodeError::ModelApiIncompatible),
+                    _ => return parse_model_records(result),
+                }
+            }
+        })
+        .await
+        .map_err(|_| TraeCodeError::ServiceUnavailable)?
+    }
+}
+
 impl<T: TraeCodeScriptCaller> TraeCodeModelTransport for TraeCodeCdpModelTransport<T> {
     async fn model_list_from_cache(&self) -> Result<Vec<TraeCodeModelRecord>, TraeCodeError> {
-        let result = self.cdp.call_script("list", Vec::new()).await?;
-        parse_model_records(result)
+        self.wait_for_models(Duration::from_secs(30)).await
     }
 
     async fn delete_custom_model(&self, model: &TraeCodeModelRecord) -> Result<(), TraeCodeError> {
@@ -204,24 +226,29 @@ fn custom_model_payload(model: &TraeCodeCustomModel, api_key: &str, base_url: &s
 fn parse_model_records(value: Value) -> Result<Vec<TraeCodeModelRecord>, TraeCodeError> {
     let records = if value.is_array() {
         serde_json::from_value::<Vec<TraeCodeModelRecord>>(value)
-            .map_err(|_| TraeCodeError::ServiceUnavailable)?
+            .map_err(|_| TraeCodeError::ModelCacheInvalid)?
     } else {
-        let groups = value.as_object().ok_or(TraeCodeError::ServiceUnavailable)?;
+        let groups = value.as_object().ok_or(TraeCodeError::ModelCacheInvalid)?;
         let mut records = Vec::new();
         let mut seen = HashSet::new();
         for group in groups.values() {
-            let models = group.as_array().ok_or(TraeCodeError::ServiceUnavailable)?;
+            let models = group.as_array().ok_or(TraeCodeError::ModelCacheInvalid)?;
             for model in models {
                 if model.is_null() {
                     continue;
                 }
-                let model = model.as_object().ok_or(TraeCodeError::ServiceUnavailable)?;
-                let personal_custom =
-                    model.get("is_preset").and_then(Value::as_bool) == Some(false);
+                let model = model.as_object().ok_or(TraeCodeError::ModelCacheInvalid)?;
+                // TRAE's model source takes precedence over the legacy preset
+                // flag. Only personal (3) entries are eligible for replacement.
+                let preset = model.get("is_preset").and_then(Value::as_bool);
+                let personal_custom = match model.get("config_source") {
+                    None | Some(Value::Null) => preset == Some(false),
+                    Some(source) => source.as_i64() == Some(3) && preset != Some(true),
+                };
                 let model_id = model
                     .get("name")
                     .and_then(Value::as_str)
-                    .ok_or(TraeCodeError::ServiceUnavailable)?
+                    .ok_or(TraeCodeError::ModelCacheInvalid)?
                     .to_owned();
                 let id = model
                     .get("custom_model_id")
@@ -232,7 +259,7 @@ fn parse_model_records(value: Value) -> Result<Vec<TraeCodeModelRecord>, TraeCod
                     })
                     .filter(|id| !id.trim().is_empty())
                     .or_else(|| (!personal_custom).then(|| model_id.clone()))
-                    .ok_or(TraeCodeError::ServiceUnavailable)?;
+                    .ok_or(TraeCodeError::ModelCacheInvalid)?;
                 if !seen.insert(id.clone()) {
                     continue;
                 }
@@ -261,7 +288,7 @@ fn parse_model_records(value: Value) -> Result<Vec<TraeCodeModelRecord>, TraeCod
             || record.model_id.chars().any(char::is_control)
             || record.display_name.chars().any(char::is_control)
     }) {
-        return Err(TraeCodeError::ServiceUnavailable);
+        return Err(TraeCodeError::ModelCacheInvalid);
     }
     Ok(records)
 }
@@ -860,12 +887,14 @@ mod tests {
 
     struct RecordingScript {
         calls: Mutex<Vec<(String, Vec<Value>)>>,
+        pending: Mutex<std::collections::VecDeque<Value>>,
     }
 
     impl RecordingScript {
         fn new() -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
+                pending: Mutex::default(),
             }
         }
     }
@@ -880,6 +909,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((operation.to_owned(), arguments));
+            if operation == "list" {
+                if let Some(reply) = self.pending.lock().unwrap().pop_front() {
+                    return Ok(reply);
+                }
+            }
             match operation {
                 "list" => Ok(serde_json::json!([{
                     "id": "old-42",
@@ -890,6 +924,96 @@ mod tests {
                 _ => Ok(serde_json::json!({ "code": 0 })),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn cold_start_waits_for_services_before_a_single_replacement() {
+        let script = RecordingScript::new();
+        script.pending.lock().unwrap().extend([
+            json!({"status": "initializing"}),
+            json!({"status": "initializing"}),
+        ]);
+        let transport =
+            TraeCodeCdpModelTransport::new(script, "secret".into(), "https://example.test".into());
+        let report = import_traecode_models(&transport, request(["vendor/new-a"]))
+            .await
+            .unwrap();
+        assert_eq!(report.outcome, TraeCodeImportOutcome::Committed);
+        let calls = transport.cdp.calls.lock().unwrap();
+        assert_eq!(
+            calls.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
+            ["list", "list", "list", "delete", "add", "refresh"]
+        );
+        assert!(calls.iter().take(3).all(|(_, args)| args.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_service_that_never_initializes_times_out_without_mutations() {
+        let script = RecordingScript::new();
+        script
+            .pending
+            .lock()
+            .unwrap()
+            .push_back(json!({"status": "initializing"}));
+        let transport =
+            TraeCodeCdpModelTransport::new(script, "secret".into(), "https://example.test".into());
+        assert_eq!(
+            transport.wait_for_models(Duration::from_millis(30)).await,
+            Err(TraeCodeError::ServiceUnavailable)
+        );
+        assert_eq!(
+            *transport.cdp.calls.lock().unwrap(),
+            [("list".into(), vec![])]
+        );
+    }
+
+    #[tokio::test]
+    async fn incompatible_or_malformed_services_stop_before_any_mutation() {
+        for (value, expected) in [
+            (
+                json!({"status": "incompatible"}),
+                "traecode_model_api_incompatible",
+            ),
+            (json!({"builder": "bad"}), "traecode_model_cache_invalid"),
+            (
+                json!({"builder":[{"name": "vendor/new-a", "config_source":3}]}),
+                "traecode_model_cache_invalid",
+            ),
+        ] {
+            let script = RecordingScript::new();
+            script.pending.lock().unwrap().push_back(value);
+            let transport = TraeCodeCdpModelTransport::new(
+                script,
+                "secret".into(),
+                "https://example.test".into(),
+            );
+            let err = import_traecode_models(&transport, request(["vendor/new-a"]))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), expected);
+            assert_eq!(
+                *transport.cdp.calls.lock().unwrap(),
+                [("list".into(), vec![])]
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_source_protects_managed_models_and_identifies_personal_entries() {
+        let records = parse_model_records(json!({"builder": [
+            {"name":"system", "config_source":1, "is_preset":false},
+            {"name":"team", "config_source":2, "is_preset":false, "custom_model_id":4},
+            {"name":"personal", "config_source":3, "custom_model_id":5}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|m| m.personal_custom)
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["5"]
+        );
     }
 
     #[tokio::test]

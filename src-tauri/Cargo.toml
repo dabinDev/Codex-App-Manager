@@ -6,7 +6,7 @@ name = "codex-app-manager"
 # would otherwise ride along in the production app. default-run is kept
 # defensively to pin `cargo run` to the app should another src/bin/* be added.
 default-run = "codex-app-manager"
-version = "0.5.25"
+version = "0.5.26"
 description = "A cross-platform manager for installing and updating mirrored official Codex desktop app packages."
 authors = ["Wangnov"]
 edition = "2021"
@@ -32,6 +32,7 @@ codex-win-engine = { path = "../crates/codex-win-engine" }
 directories = "6.0.0"
 fs4 = "1.1"
 log = "0.4"
+percent-encoding = "2.3"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "multipart", "query", "rustls", "socks", "system-proxy"] }
 rusqlite = { version = "0.38", features = ["backup", "bundled"] }
 serde = { version = "1.0", features = ["derive"] }

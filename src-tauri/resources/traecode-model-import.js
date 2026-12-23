@@ -1,18 +1,28 @@
 async function traecodeModelImport(operation, payload) {
+  const initializing = { status: "initializing" };
+  const incompatible = { status: "incompatible" };
+  const invalidCache = { status: "invalid_cache" };
   try {
     const href = String(globalThis.location?.href || "");
     const match = href.match(
       /^(vscode-file:\/\/vscode-app\/.+?\/resources\/app\/)/i,
     );
-    if (!match) throw new Error("TraeCode workbench root unavailable");
+    if (!match) return incompatible;
 
-    const module = await import(
-      match[1] + "node_modules/@byted-icube/ai-modules-chat/dist/index.mjs"
-    );
-    const container =
-      module.default?.Container?.instance ?? module.Container?.instance;
-    if (!container?.initialized || typeof container.resolve !== "function") {
-      throw new Error("TraeCode model services are not initialized");
+    let module;
+    try {
+      module = await import(
+        match[1] + "node_modules/@byted-icube/ai-modules-chat/dist/index.mjs"
+      );
+    } catch {
+      return incompatible;
+    }
+    const Container = module.default?.Container ?? module.Container;
+    if (!Container) return incompatible;
+    const container = Container.instance;
+    if (!container?.initialized) return initializing;
+    if (typeof container.resolve !== "function" || typeof container.bindings?.keys !== "function") {
+      return incompatible;
     }
     const resolve = (description) => {
       const bindings = container.bindings;
@@ -32,7 +42,35 @@ async function traecodeModelImport(operation, payload) {
     };
 
     if (operation === "list") {
-      return await resolve("IModelStorageService").getModelListMapFromCache();
+      // This read is the only operation the host may retry. Check the whole
+      // adapter before allowing a replacement to delete an existing model.
+      const storage = resolve("IModelStorageService");
+      const native = resolve("aiAgent.IAiNativeModelService");
+      const models = resolve("IModelService");
+      if (!storage || !native || !models) return initializing;
+      if (typeof storage.getModelListMapFromCache !== "function" ||
+          typeof native.addCustomModel !== "function" ||
+          typeof native.updateCustomModel !== "function" ||
+          typeof models.refreshModelStore !== "function") return incompatible;
+      const cache = await storage.getModelListMapFromCache();
+      if (Object.prototype.toString.call(cache) !== "[object Object]") return invalidCache;
+      const groups = [];
+      for (const [key, items] of Object.entries(cache)) {
+        if (!Array.isArray(items)) return invalidCache;
+        const rows = [];
+        for (const item of items) {
+          if (item == null) continue;
+          const { name, display_name, custom_model_id, is_preset, config_source } = item;
+          if (typeof name !== "string" ||
+              (display_name != null && typeof display_name !== "string") ||
+              (custom_model_id != null && !["string", "number"].includes(typeof custom_model_id)) ||
+              (is_preset != null && typeof is_preset !== "boolean") ||
+              (config_source != null && !Number.isInteger(config_source))) return invalidCache;
+          rows.push({ name, display_name, custom_model_id, is_preset, config_source });
+        }
+        groups.push([key, rows]);
+      }
+      return Object.fromEntries(groups);
     }
     const nativeModels = resolve("aiAgent.IAiNativeModelService");
     if (operation === "test") {
@@ -83,7 +121,7 @@ async function traecodeModelImport(operation, payload) {
       return operationResult(await resolve("IModelService").refreshModelStore());
     }
     throw new Error("Unsupported TraeCode model operation");
-  } catch (_error) {
-    return { code: 1 };
+  } catch {
+    return operation === "list" ? initializing : { code: 1 };
   }
 }

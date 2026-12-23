@@ -50,6 +50,8 @@ const ERROR_KEYS: Record<string, TKey> = {
   traecode_add_failed: "config.error.traecodeAddFailed",
   traecode_refresh_failed: "config.error.traecodeRefreshFailed",
   traecode_service_unavailable: "config.error.traecodeServiceUnavailable",
+  traecode_model_cache_invalid: "config.error.traecodeModelCacheInvalid",
+  traecode_model_api_incompatible: "config.error.traecodeModelApiIncompatible",
   traecode_busy: "config.error.traecodeBusy",
   workbuddy_config_invalid: "config.error.workBuddyConfigInvalid",
   workbuddy_write_failed: "config.error.workBuddyWriteFailed",

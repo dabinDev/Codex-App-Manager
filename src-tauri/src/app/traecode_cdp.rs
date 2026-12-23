@@ -52,6 +52,10 @@ pub enum TraeCodeError {
     RefreshFailed,
     #[error("TraeCode model services are unavailable")]
     ServiceUnavailable,
+    #[error("TraeCode model cache format is invalid")]
+    ModelCacheInvalid,
+    #[error("This TraeCode version does not expose the required model APIs")]
+    ModelApiIncompatible,
     #[error("another TraeCode model import is already running")]
     Busy,
     #[error("TraeCode integration is not supported on this platform")]
@@ -74,6 +78,8 @@ impl TraeCodeError {
             Self::AddFailed => "traecode_add_failed",
             Self::RefreshFailed => "traecode_refresh_failed",
             Self::ServiceUnavailable => "traecode_service_unavailable",
+            Self::ModelCacheInvalid => "traecode_model_cache_invalid",
+            Self::ModelApiIncompatible => "traecode_model_api_incompatible",
             Self::Busy => "traecode_busy",
             Self::UnsupportedPlatform => "unsupported_platform",
         }
@@ -163,7 +169,10 @@ pub async fn probe_traecode() -> Result<TraeCodeProbe, TraeCodeError> {
             return Err(TraeCodeError::OpenInstalledApp);
         }
         let running = !running_paths.is_empty();
-        let cdp_ready = find_workbench_target(TRAECODE_CDP_PORT).await.is_ok();
+        let cdp_ready = match selected.as_deref() {
+            Some(path) if running => find_workbench_target(TRAECODE_CDP_PORT, path).await.is_ok(),
+            _ => false,
+        };
         Ok(TraeCodeProbe {
             installed: selected.is_some(),
             running,
@@ -189,7 +198,7 @@ pub async fn ensure_traecode_cdp(
             is_traecode_executable(path)
         })
         .ok_or(TraeCodeError::NotInstalled)?;
-        if let Ok(target) = find_workbench_target(TRAECODE_CDP_PORT).await {
+        if let Ok(target) = find_workbench_target(TRAECODE_CDP_PORT, &executable).await {
             return Ok(TraeCodeEndpoint {
                 executable,
                 port: TRAECODE_CDP_PORT,
@@ -208,7 +217,7 @@ pub async fn ensure_traecode_cdp(
         launch_traecode(&executable, TRAECODE_CDP_PORT)?;
         let deadline = tokio::time::Instant::now() + START_TIMEOUT;
         loop {
-            if let Ok(target) = find_workbench_target(TRAECODE_CDP_PORT).await {
+            if let Ok(target) = find_workbench_target(TRAECODE_CDP_PORT, &executable).await {
                 return Ok(TraeCodeEndpoint {
                     executable,
                     port: TRAECODE_CDP_PORT,
@@ -249,25 +258,39 @@ pub fn traecode_launch_arguments(port: u16) -> [String; 2] {
 pub fn select_workbench_target(
     targets: Vec<TargetInfo>,
     port: u16,
+    executable: &Path,
 ) -> Result<TargetInfo, TraeCodeError> {
-    let mut targets = targets
-        .into_iter()
-        .filter(|target| {
-            if target.target_type != "page" || validated_debugger_url(target, port).is_err() {
-                return false;
-            }
-            let url = target.url.to_ascii_lowercase();
-            let title = target.title.to_ascii_lowercase();
-            url.starts_with("vscode-file://")
-                && (url.contains("workbench.html")
-                    || url.contains("trae")
-                    || title.contains("trae"))
-        })
-        .collect::<Vec<_>>();
-    targets.sort_by_key(|target| !target.url.to_ascii_lowercase().contains("workbench.html"));
+    // Other editors and TRAE's setup/preview windows also expose vscode-file pages.
+    let executable = executable.to_string_lossy().replace('\\', "/");
+    let (root, _) = executable
+        .rsplit_once('/')
+        .ok_or(TraeCodeError::CdpUnavailable)?;
+    let root = root.strip_prefix("//?/").unwrap_or(root);
+    let base = format!("/{root}/resources/app/out/vs/code/").to_lowercase();
     targets
         .into_iter()
-        .next()
+        .filter_map(|target| {
+            if target.target_type != "page" || validated_debugger_url(&target, port).is_err() {
+                return None;
+            }
+            let page = url::Url::parse(&target.url).ok()?;
+            if page.scheme() != "vscode-file" || page.host_str() != Some("vscode-app") {
+                return None;
+            }
+            let path = percent_encoding::percent_decode_str(page.path())
+                .decode_utf8()
+                .ok()?
+                .to_lowercase();
+            let priority = match path.strip_prefix(&base)? {
+                "electron-browser/workbench/workbench.html"
+                | "electron-sandbox/workbench/workbench.html" => 0,
+                "electron-browser/solo/solo-lite.html" => 1,
+                _ => return None,
+            };
+            Some((priority, target))
+        })
+        .min_by_key(|(priority, _)| *priority)
+        .map(|(_, target)| target)
         .ok_or(TraeCodeError::CdpUnavailable)
 }
 
@@ -300,7 +323,7 @@ pub fn sanitize_cdp_error(_message: &str) -> String {
     "TraeCode CDP evaluation failed".to_owned()
 }
 
-async fn find_workbench_target(port: u16) -> Result<TargetInfo, TraeCodeError> {
+async fn find_workbench_target(port: u16, executable: &Path) -> Result<TargetInfo, TraeCodeError> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(TARGET_TIMEOUT)
@@ -328,7 +351,7 @@ async fn find_workbench_target(port: u16) -> Result<TargetInfo, TraeCodeError> {
     }
     let targets = serde_json::from_slice::<Vec<TargetInfo>>(&bytes)
         .map_err(|_| TraeCodeError::CdpUnavailable)?;
-    select_workbench_target(targets, port)
+    select_workbench_target(targets, port, executable)
 }
 
 fn known_traecode_candidates() -> Vec<PathBuf> {
@@ -513,6 +536,11 @@ mod tests {
     fn workbench_selection_rejects_unrelated_chromium_pages() {
         let targets = vec![
             target(
+                "TRAE",
+                "vscode-file://vscode-app/c:/Code/resources/app/out/vs/code/electron-browser/workbench/workbench.html",
+                "ws://127.0.0.1:9222/devtools/page/other-ide",
+            ),
+            target(
                 "Fake workbench",
                 "https://example.com/workbench.html",
                 "ws://127.0.0.1:9222/devtools/page/fake",
@@ -529,9 +557,40 @@ mod tests {
             ),
         ];
 
-        let selected = select_workbench_target(targets, 9222).unwrap();
+        let selected =
+            select_workbench_target(targets, 9222, Path::new(r"D:\Trae CN\Trae CN.exe")).unwrap();
 
         assert_eq!(selected.id, "workspace");
+    }
+
+    #[test]
+    fn setup_and_preview_windows_do_not_count_as_a_ready_workbench() {
+        for page in [
+            "setup/setup.html",
+            "filePreview/file-preview.html",
+            "floatingChat/floatingChat.html",
+        ] {
+            let url = format!("vscode-file://vscode-app/d:/Trae%20CN/resources/app/out/vs/code/electron-browser/{page}");
+            assert!(select_workbench_target(
+                vec![target(
+                    "Trae CN",
+                    &url,
+                    "ws://127.0.0.1:9222/devtools/page/aux"
+                )],
+                9222,
+                Path::new(r"D:\Trae CN\Trae CN.exe")
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn custom_installation_accepts_trae_workbench_with_encoded_drive_and_query() {
+        let path = Path::new(r"C:\Apps\100%\My Editor\Trae CN.exe");
+        let target = target("Workspace",
+            "vscode-file://vscode-app/c%3A/Apps/100%25/My%20Editor/resources/app/out/vs/code/electron-browser/workbench/workbench.html?windowId=1",
+            "ws://127.0.0.1:9222/devtools/page/trae");
+        assert!(select_workbench_target(vec![target], 9222, path).is_ok());
     }
 
     #[test]

@@ -256,12 +256,10 @@ export function ModelImportSheet({
         traeProbe.restartRequired,
       );
       setTraeReport(report);
-      setTraeProbe(null);
     } catch (cause) {
-      const code = errorCode(cause) ?? "unknown";
-      setSubmitError(code);
-      if (code === "traecode_restart_required") setTraeProbe(null);
+      setSubmitError(errorCode(cause) ?? "unknown");
     } finally {
+      setTraeProbe(null);
       setSubmitting(false);
     }
   };
@@ -426,7 +424,9 @@ export function ModelImportSheet({
           <span>
             {traeProbe.restartRequired
               ? t("config.traeRestartConfirmation")
-              : t("config.traeReadyConfirmation")}
+              : traeProbe.cdpReady
+                ? t("config.traeConnectedConfirmation")
+                : t("config.traeLaunchConfirmation")}
           </span>
         </div>
       ) : null}
@@ -518,7 +518,7 @@ export function ModelImportSheet({
         >
           <Icon name={submitting ? "loader" : "download"} />
           {submitting
-            ? t("config.importingModels")
+            ? t(destination === "traecode" && !traeProbe ? "config.checkingTraeCode" : "config.importingModels")
             : destination === "workbuddy"
               ? t("config.reviewWorkBuddyImport")
               : destination === "codex"
