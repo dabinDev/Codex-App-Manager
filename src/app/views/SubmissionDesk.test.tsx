@@ -83,6 +83,27 @@ it("can exclude a recent submission and test the saved manuscript without sendin
   expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "submission_send")).toBe(false);
 });
 
+it("requires explicit review of outstanding deliveries even when recipients came from a saved draft", async () => {
+  drafts = [{ ...emptySubmissionDraft(), id: 8, revision: 1, title: "旧稿", subject: "我的投稿", body: "样章", recipientIds: [7] }];
+  vi.mocked(submissionApi.workspace).mockImplementation(async () => ({
+    drafts, editors, deliveries: [{ ...record, status: "uncertain" }, { ...record, id: 14, status: "paused" }],
+  }));
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === "submission_mailbox_get" ? { email: "author@example.test" } : null);
+  const user = userEvent.setup();
+  open();
+  await user.click(await screen.findByRole("button", { name: "预览投递" }));
+  const send = await screen.findByRole("button", { name: "确认发送 (1)" });
+  expect(send).toBeDisabled();
+  expect(screen.getByText(/结果待核实/)).toBeVisible();
+  expect(screen.getByText(/已暂停/)).toBeVisible();
+  await user.click(screen.getByRole("checkbox", { name: /已核实/ }));
+  expect(send).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "返回修改" }));
+  await user.click(await screen.findByRole("button", { name: "预览投递" }));
+  expect(await screen.findByRole("button", { name: "确认发送 (1)" })).toBeDisabled();
+  expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "submission_send")).toBe(false);
+});
+
 it("stores manuscript edits and picked attachment bytes locally and reopens the saved draft", async () => {
   const view = open();
   const user = userEvent.setup();

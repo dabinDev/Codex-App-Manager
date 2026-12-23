@@ -111,11 +111,13 @@ function ResultActions({ result, copy, editDisabled, onEdit }: {
   );
 }
 
-export function StudioImagePreview({ covers, selected, references = [], size, result, copy, pendingLabel, editDisabled, onEdit, onChoose, onBrowse }: {
+export function StudioImagePreview({ covers, selected, references = [], size, result, copy, pendingLabel, editDisabled, onEdit, onChoose, onBrowse,
+  history, onSelectResult, showPrevious }: {
   covers: PromptCoverLoader;
   selected: ImagePrompt | null; result: StudioResult | null; copy: Copy; pendingLabel: string | null;
   editDisabled: boolean; onEdit: () => void;
   references?: StudioReference[]; size?: string; onChoose?: () => void; onBrowse?: () => void;
+  history?: StudioResult[]; onSelectResult?: (revision: number) => void; showPrevious?: boolean;
 }) {
   const [soloRevision, setSoloRevision] = useState<number | null>(null);
   const inputs = result ? result.references : references;
@@ -125,6 +127,7 @@ export function StudioImagePreview({ covers, selected, references = [], size, re
   const showDraft = result && selected?.coverUrl && !sameTemplate;
   const hasInputs = Boolean(template?.coverUrl || inputs.length);
   const solo = soloRevision === result?.revision;
+  const resultLabel = showPrevious ? copy.previousResult : copy.result;
   return (
     <section className="studio-preview" aria-label={copy.previewPane}>
       <div className="studio-preview-heading">
@@ -135,6 +138,16 @@ export function StudioImagePreview({ covers, selected, references = [], size, re
           <Icon name={solo ? "grid" : "maximize"} />{solo ? copy.compare : copy.focusResult}
         </button>}
       </div>
+      {result && !pendingLabel && history && history.length > 1 && onSelectResult && (
+        <label className="studio-recent">
+          <span>{copy.recent}</span>
+          <select className="input" value={result.revision} onChange={(e) => onSelectResult(Number(e.target.value))}>
+            {history.map((image) => <option key={image.revision} value={image.revision}>
+              {copy.result} #{image.revision}{image.template ? " · " + image.template.title : ""}
+            </option>)}
+          </select>
+        </label>
+      )}
       {pendingLabel && <div className="studio-generation-pending" role="status">
         <span className="studio-generation-spinner" aria-hidden="true" />
         <span>{pendingLabel}</span>
@@ -152,11 +165,12 @@ export function StudioImagePreview({ covers, selected, references = [], size, re
           </figure>)}
         </div>}
         {result && <figure className="studio-result">
-          <figcaption>{copy.result}</figcaption>
-          <ZoomableStudioImage src={result.dataUrl} label={copy.result} copy={copy} />
+          <figcaption>{resultLabel}</figcaption>
+          <ZoomableStudioImage src={result.dataUrl} label={resultLabel} copy={copy} />
         </figure>}
       </div>}
       {result && !pendingLabel && <ResultActions key={result.revision} result={result} copy={copy} editDisabled={editDisabled} onEdit={onEdit} />}
+      {result && !pendingLabel && <small className="studio-note">{copy.sessionOnly}</small>}
       {!pendingLabel && !result && !hasInputs && <div className="studio-empty-preview">
         <div className="studio-blank-canvas" data-size={size} aria-hidden="true"><Icon name="image" /></div>
         <span>{copy.emptyPreview}</span>

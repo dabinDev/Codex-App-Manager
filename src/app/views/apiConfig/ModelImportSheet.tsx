@@ -15,7 +15,7 @@ import { Sheet } from "../../Sheet";
 import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
 import { apiConfigErrorText } from "./errors";
 
-const WORKBUDDY_PAGE_SIZE = 100;
+const MODEL_PAGE_SIZE = 100;
 const MODEL_TITLES = {
   codex: "config.confirm.title",
   traecode: "config.modelsTitleTraeCode",
@@ -153,7 +153,7 @@ export function ModelImportSheet({
             : items;
           setModels(available);
           if (destination === "codex") {
-            setSelected(new Set(available));
+            setSelected(new Set(available.length > MAX_API_CONFIG_MODELS ? available.slice(0, 1) : available));
             setDefaultModel(available[0] ?? null);
           }
         }
@@ -170,16 +170,16 @@ export function ModelImportSheet({
     () => models?.filter((model) => selected.has(model)) ?? [],
     [models, selected],
   );
-  const overLimit = destination === "workbuddy" && selectedModels.length > MAX_API_CONFIG_MODELS;
+  const overLimit = selectedModels.length > MAX_API_CONFIG_MODELS;
+  const chooseSubset = destination === "codex" && (models?.length ?? 0) > MAX_API_CONFIG_MODELS;
+  const effectiveDefault = defaultModel && selected.has(defaultModel) ? defaultModel : selectedModels[0];
   const query = search.trim().toLowerCase();
   const visibleModels = models?.filter(model => (!selectedOnly || selected.has(model)) && model.toLowerCase().includes(query));
   // Only page the rows. Bulk actions must include every matching model.
-  const pageCount = destination === "workbuddy"
-    ? Math.max(1, Math.ceil((visibleModels?.length ?? 0) / WORKBUDDY_PAGE_SIZE))
-    : 1;
+  const pageCount = Math.max(1, Math.ceil((visibleModels?.length ?? 0) / MODEL_PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
   const pageModels = pageCount > 1
-    ? visibleModels?.slice((currentPage - 1) * WORKBUDDY_PAGE_SIZE, currentPage * WORKBUDDY_PAGE_SIZE)
+    ? visibleModels?.slice((currentPage - 1) * MODEL_PAGE_SIZE, currentPage * MODEL_PAGE_SIZE)
     : visibleModels;
 
   const toggleModel = (model: string, checked: boolean) => {
@@ -202,7 +202,7 @@ export function ModelImportSheet({
     ) {
       return;
     }
-    const importDefaultModel = defaultModel ?? selectedModels[0];
+    const importDefaultModel = effectiveDefault;
     if (!importDefaultModel) return;
     setSubmitting(true);
     setSubmitError(null);
@@ -285,6 +285,7 @@ export function ModelImportSheet({
   }
 
   const proceed = () => {
+    if (overLimit || submitting || selectedModels.length === 0) return;
     if (destination === "workbuddy") setReviewingWorkBuddy(true);
     else if (destination === "codex") void submitCodex();
     else if (traeProbe) void submitTraeCode();
@@ -349,16 +350,19 @@ export function ModelImportSheet({
 
       {models && models.length > 0 ? (
         <>
-        {destination === "codex" && <p className="api-model-write-hint">{t("config.confirm.body")}</p>}
+        {destination === "codex" && <p className="api-model-write-hint">{chooseSubset
+          ? t("config.codexSubset", { n: models.length, max: MAX_API_CONFIG_MODELS }) : t("config.confirm.body")}</p>}
         {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
-          <select className="input" value={defaultModel ?? ""} onChange={e => setDefaultModel(e.target.value)} disabled={submitting}>
-            {models.map(model => <option key={model}>{model}</option>)}
+          <select className="input" value={effectiveDefault ?? ""} onChange={e => setDefaultModel(e.target.value)}
+            disabled={submitting || !selectedModels.length || overLimit}>
+            {overLimit || !selectedModels.length ? <option value={effectiveDefault ?? ""}>{effectiveDefault ?? "—"}</option> :
+              selectedModels.map(model => <option key={model}>{model}</option>)}
           </select></label>}
         {(destination !== "codex" || models.length > 6) && <input className="input" type="search" value={search}
           aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
           placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
           onChange={e => { setSearch(e.target.value); setPage(1); }} />}
-        {destination !== "codex" && visibleModels && <div className="api-model-bulk">
+        {(destination !== "codex" || chooseSubset) && visibleModels && <div className="api-model-bulk">
           <button type="button" className="linkbtn" disabled={submitting || visibleModels.every(model => selected.has(model))}
             onClick={() => {
               setSelected(current => new Set([...current, ...visibleModels]));
@@ -375,14 +379,14 @@ export function ModelImportSheet({
             {lang.startsWith("zh") ? "只看已选" : "Selected only"} ({selectedModels.length})
           </button>
         </div>}
-        <div className="api-model-list" key={destination === "workbuddy" ? `${currentPage}:${selectedOnly}:${query}` : destination}>
+        <div className="api-model-list" key={`${currentPage}:${selectedOnly}:${query}`}>
           {visibleModels?.length === 0 && <p role="status">{lang.startsWith("zh") ? "没有匹配的模型" : "No matching models"}</p>}
           {pageModels?.map((model) => {
             const checked = selected.has(model);
             return (
               <div className="api-model-row" key={model}>
                 <label>
-                  {destination !== "codex" ? (
+                  {destination !== "codex" || chooseSubset ? (
                     <input
                       type="checkbox"
                       checked={checked}
@@ -393,13 +397,13 @@ export function ModelImportSheet({
                     <input
                       type="radio"
                       name={titleId}
-                      checked={defaultModel === model}
+                      checked={effectiveDefault === model}
                       disabled={submitting}
                       onChange={() => setDefaultModel(model)}
                     />
                   )}
                   <code>{model}</code>
-                  {destination === "codex" && defaultModel === model && (
+                  {destination === "codex" && effectiveDefault === model && (
                     <span aria-hidden="true">{t("config.inspectDefault")}</span>
                   )}
                 </label>
@@ -459,6 +463,13 @@ export function ModelImportSheet({
                   })
                 : t("config.traeNoChanges")}
           </strong>
+          {([
+            ["config.traeMissing", traeReport.missingModels],
+            ["config.traeUnverified", traeReport.unverifiedModels],
+            ["config.traeSkipped", traeReport.skippedModels],
+          ] as const).map(([label, ids]) => ids?.length ? (
+            <div key={label}>{t(label)} <code dir="auto">{ids.join(", ")}</code></div>
+          ) : null)}
           {traeReport.failedModels.length > 0 ? (
             <ul>
               {traeReport.failedModels.map((failure) => (

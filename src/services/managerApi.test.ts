@@ -90,6 +90,17 @@ describe("API configuration IPC", () => {
     await expect(managerApi.apiConfigImportWorkBuddy(41, models)).rejects.toMatchObject({ code: "contract_mismatch" });
   });
 
+  it("reads large Codex and TraeCode catalogs but rejects a 257-model write before IPC", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const ids = Array.from({ length: 257 }, (_, i) => `gpt-5.4-${i}`);
+    invokeMock.mockResolvedValueOnce(ids).mockResolvedValueOnce(ids);
+    await expect(managerApi.apiConfigModels(41)).resolves.toEqual(ids);
+    await expect(managerApi.apiConfigTraeCodeModels(41)).resolves.toEqual(ids);
+    await expect(managerApi.apiConfigImportCodex(41, ids, ids[0])).rejects.toMatchObject({ code: "provider_models_invalid" });
+    await expect(managerApi.apiConfigImportTraeCode(41, ids, false)).rejects.toMatchObject({ code: "provider_models_invalid" });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
+
   it("loads large WorkBuddy catalogs while limiting writes to 256 unique valid models", async () => {
     window.__TAURI_INTERNALS__ = {};
     const catalog = Array.from({ length: 257 }, (_, i) => `chat-${i}`);
@@ -153,6 +164,11 @@ describe("local configuration inspection IPC", () => {
     invokeMock.mockResolvedValueOnce(report);
     await expect(managerApi.apiConfigInspectLocal(17, "codex")).resolves.toEqual(report);
     expect(invokeMock).toHaveBeenCalledWith("api_config_inspect_local", { keyId: 17, destination: "codex" });
+    const checks = { catalog: "match", effort: "match", currentEffort: "medium", supportedEfforts: ["low", "medium"], planEffort: null };
+    invokeMock.mockResolvedValueOnce({ ...report, codexChecks: checks });
+    await expect(managerApi.apiConfigInspectLocal(17, "codex")).resolves.toMatchObject({ codexChecks: checks });
+    invokeMock.mockResolvedValueOnce({ ...report, codexChecks: { ...checks, currentEffort: "private-value" } });
+    await expect(managerApi.apiConfigInspectLocal(17, "codex")).rejects.toMatchObject({ code: "contract_mismatch" });
     invokeMock.mockResolvedValueOnce({ ...report, keySuffix: "invalid-long-test-value" });
     await expect(managerApi.apiConfigInspectLocal(17, "codex")).rejects.toMatchObject({ code: "contract_mismatch" });
   });

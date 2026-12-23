@@ -7,6 +7,7 @@ import { Icon } from "../icons";
 import { useI18n } from "../i18n";
 import { ApiLoginForm } from "./apiConfig/ApiLoginForm";
 import { ApiKeyList } from "./apiConfig/ApiKeyList";
+import { clearStudioSession } from "./toolbox/studioSession";
 import "./apiConfig/apiWorkspace.css";
 
 const EMPTY_KEYS: ApiConfigKeyList = {
@@ -147,7 +148,8 @@ export function CodexConfig({ onBack, initialDestination }: { onBack: () => void
             initialErrorCode={loginError}
             onKeysChange={setKeys}
             onSessionChange={setSession}
-            onLogout={(signedOut) => {
+            onLogout={(signedOut, reason) => {
+              if (reason === "manual") clearStudioSession();
               setSession(signedOut);
               setKeys(null);
               setLoginError(signedOut.warning);

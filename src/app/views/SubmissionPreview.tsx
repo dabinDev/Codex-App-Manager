@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { submissionApi, type SubmissionDraft, type SubmissionEditor } from "../../services/submission";
 import type { RecipientWarning } from "../../services/submissionWarnings";
 import { useI18n } from "../i18n";
+import { PendingDeliveryNotice } from "./SubmissionHistory";
 import "./submissionPreview.css";
 
 export interface MailPreview {
@@ -22,6 +23,8 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
   const t = (cn: string, en: string) => zh ? cn : en;
   const [testing, setTesting] = useState(false);
   const [confirmTest, setConfirmTest] = useState(false);
+  const [checkedPending, setCheckedPending] = useState(false);
+  const hasPending = preview.warnings.some(row => row.pending.length > 0);
   const [testResult, setTestResult] = useState("");
   const testLock = useRef(false);
   const disabled = busy || sending || testing;
@@ -60,6 +63,7 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
         {preview.warnings.length > 0 && <section className="sub-preview-warnings" aria-label={t("收件人提醒", "Recipient warnings")}>
           <h3>{t("投递前请核对", "Check these recipients")}</h3>
           <ul>{preview.warnings.map((row) => <li key={row.id}><div><strong>{names.get(row.id)} · {row.email}</strong>
+            {row.pending.length > 0 && <p><PendingDeliveryNotice pending={row.pending} /></p>}
             {row.lastSubmission !== null && <p>{t("同书名稿件曾于 ", "A submission with this title was accepted on ")}
               {new Date(row.lastSubmission * 1000).toLocaleDateString(lang)}</p>}
             {row.invalidCount >= 2 && <p>{t("发件记录中有多次「收件地址无效」回复。", "This address has repeatedly been reported as invalid.")}</p>}
@@ -77,11 +81,16 @@ export function SubmissionPreview({ preview, editors, busy, canSend, sending, on
           <p>{t("尚未选择编辑，可以先试发给自己。", "No editors selected. You can send a test to yourself.")}</p>}
       </aside>
     </div>
+    {hasPending && <label>
+      <input type="checkbox" checked={checkedPending} disabled={disabled} onChange={e => setCheckedPending(e.target.checked)} />{" "}
+      {t("已核实同稿的发件记录和投递队列，确认仍要发送。", "I checked the sending account and queue for this title and still want to send.")}
+    </label>}
     <div className="sub-actions">
       <button type="button" className="btn ghost" disabled={disabled} onClick={onBack}>{t("返回修改", "Back to draft")}</button>
       <button type="button" className="btn ghost" disabled={disabled || confirmTest} onClick={() => { setConfirmTest(true); setTestResult(""); }}>
         {testing ? t("正在试发…", "Sending test…") : t("试发给自己", "Send a test to myself")}</button>
-      <button type="button" className="btn primary" disabled={disabled || confirmTest || !canSend || !preview.recipients.length} onClick={onSend}>
+      <button type="button" className="btn primary" disabled={disabled || confirmTest || !canSend || !preview.recipients.length ||
+        (hasPending && !checkedPending)} onClick={onSend}>
         <Send/>{sending ? t("正在投递…", "Sending…") : t("确认发送", "Confirm send") + " (" + preview.recipients.length + ")"}</button>
     </div>
     {confirmTest && <div className="sub-delete" role="group" aria-label={t("确认试发", "Confirm test")}>

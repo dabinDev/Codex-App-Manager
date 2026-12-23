@@ -8,6 +8,9 @@ import type { ApiConfigKeyList, ApiConfigSession } from "../../shared/types";
 import { I18nProvider } from "../i18n";
 import { ThemeProvider } from "../theme";
 import { CodexConfig } from "./CodexConfig";
+import { clearStudioSession } from "./toolbox/studioSession";
+
+vi.mock("./toolbox/studioSession", () => ({ clearStudioSession: vi.fn() }));
 
 vi.mock("../../services/managerApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../services/managerApi")>();
@@ -71,6 +74,7 @@ function renderConfig() {
 describe("CodexConfig signed-out orchestration", () => {
   beforeEach(() => {
     localStorage.setItem("cam.lang", "en");
+    vi.mocked(clearStudioSession).mockClear();
     api.apiConfigSession.mockReset();
     api.apiConfigLogin.mockReset();
     api.apiConfigKeys.mockReset();
@@ -158,8 +162,18 @@ describe("CodexConfig signed-out orchestration", () => {
     await user.click(await screen.findByRole("button", { name: "Sign out" }));
 
     expect(api.apiConfigLogout).toHaveBeenCalledOnce();
+    expect(clearStudioSession).toHaveBeenCalledOnce();
     expect(await screen.findByLabelText("Email")).toHaveValue("saved@example.com");
     expect(screen.getByLabelText("Password")).toHaveValue("");
+  });
+
+  it("keeps account-bound image drafts when a refresh expires the session", async () => {
+    api.apiConfigSession.mockResolvedValueOnce(CONNECTED).mockResolvedValueOnce(SIGNED_OUT);
+    api.apiConfigKeys.mockResolvedValueOnce(KEYS).mockRejectedValueOnce({ code: "orange_signed_out" });
+    renderConfig();
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    expect(await screen.findByLabelText("Email")).toHaveValue("saved@example.com");
+    expect(clearStudioSession).not.toHaveBeenCalled();
   });
 
   it("returns to sign-in when the restored session expires while loading keys", async () => {

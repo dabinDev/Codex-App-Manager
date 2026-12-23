@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ListFilter, Search, X } from "lucide-react";
 import type { SubmissionDelivery, SubmissionEditor } from "../../services/submission";
+import { getTitleHistory } from "../../services/submissionWarnings";
 import { useI18n } from "../i18n";
+import { PendingDeliveryNotice } from "./SubmissionHistory";
 import "./submissionRecipientPicker.css";
 
 type Editor = SubmissionEditor & { id: number };
@@ -61,18 +63,8 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
     query: normalize([editor.name, editor.email, editor.platform, editor.section, editor.category, editor.note, editor.platformNote].join(" ")) })), [contacts]);
   const facets = useMemo(() => ({ platform: options(rows.map(({ editor }) => editor.platform)),
     audience: options(rows.map(({ editor }) => editor.audience ?? "")), category: options(rows.flatMap((row) => row.genres)) }), [rows]);
-  const lastAccepted = useMemo(() => {
-    const byEmail = new Map<string, number>();
-    const work = normalize(title);
-    if (!work) return byEmail;
-    for (const d of deliveries) {
-      if (d.status !== "sent" || normalize(d.title) !== work) continue;
-      const time = d.acceptedAt ?? d.createdAt;
-      const email = normalize(d.recipientEmail);
-      byEmail.set(email, Math.max(byEmail.get(email) ?? 0, time));
-    }
-    return byEmail;
-  }, [deliveries, title]);
+  const history = useMemo(() => getTitleHistory(title, deliveries), [deliveries, title]);
+  const deliveryFor = (editor: Editor) => history.get(normalize(editor.email));
   const cutoff = Date.now() / 1000 - 30 * 86400;
   const draftGenres = new Set(splitGenres(genre).map(normalize));
   const suggested = facets.category.filter((genre) => draftGenres.has(normalize(genre))).slice(0, 2);
@@ -86,15 +78,18 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
     terms.every((word) => query.includes(word)) && (!filters.platform || editor.platform === filters.platform) &&
     (!filters.audience || editor.audience === filters.audience || (editor.audience === "both" && ["male", "female"].includes(filters.audience))) &&
     (!filters.category || genres.includes(filters.category)) && (!filters.intake || intakeOf(editor) === filters.intake) &&
-    (!filters.selected || chosen.has(editor.id)) && (!filters.unsent || (lastAccepted.get(normalize(editor.email)) ?? 0) < cutoff));
-  const batchEligible = matches.filter(({editor}) => intakeOf(editor) === "direct" && !chosen.has(editor.id));
+    (!filters.selected || chosen.has(editor.id)) && (!filters.unsent ||
+      (!deliveryFor(editor)?.pending.length && (deliveryFor(editor)?.lastSubmission ?? 0) < cutoff)));
+  const canBulkAdd = ({editor}: {editor: Editor}) => intakeOf(editor) === "direct" && !chosen.has(editor.id) &&
+    !deliveryFor(editor)?.pending.length;
+  const batchEligible = matches.filter(canBulkAdd);
   const matchedSelection = matches.filter(({ editor }) => chosen.has(editor.id)).map(({ editor }) => editor.id);
   const hasSearchCriteria = !!(filters.search.trim() || filters.platform || filters.audience || filters.category || filters.intake || filters.unsent);
   const advancedFilterCount = [filters.platform, filters.audience, filters.category, filters.intake, filters.unsent, filters.selected].filter(Boolean).length;
   const maxPage = Math.max(1, Math.ceil(matches.length / pageSize));
   const shownPage = Math.min(page, maxPage);
   const pageMatches = matches.slice((shownPage - 1)*pageSize, shownPage*pageSize);
-  const pageEligible = pageMatches.filter(({editor}) => intakeOf(editor) === "direct" && !chosen.has(editor.id));
+  const pageEligible = pageMatches.filter(canBulkAdd);
   const maxSidePage = Math.max(1, Math.ceil(sideResults.length / pageSize));
   const shownSide = Math.min(sidePage, maxSidePage);
   useEffect(() => { if (resultsList.current) resultsList.current.scrollTop = 0; }, [shownPage, filters, reviewMode]);
@@ -139,9 +134,9 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
   function bulkAdd(currentPage: boolean) {
     const eligible = currentPage ? pageEligible : batchEligible;
     if (!add(eligible.map(({editor}) => editor.id))) return;
-    const skipped = (currentPage ? pageMatches : matches).filter(({editor}) => intakeOf(editor) !== "direct" && !chosen.has(editor.id)).length;
-    setNotice(zh ? `已选入 ${eligible.length} 位可直投编辑，跳过 ${skipped} 位受限编辑。` :
-      `Added ${eligible.length} direct recipients. Skipped ${skipped} with intake restrictions.`);
+    const skipped = (currentPage ? pageMatches : matches).filter(({editor}) => !chosen.has(editor.id)).length - eligible.length;
+    setNotice(zh ? `已选入 ${eligible.length} 位可直投编辑，跳过 ${skipped} 位收稿受限或已有未结投递的编辑。` :
+      `Added ${eligible.length} direct recipients. Skipped ${skipped} with restrictions or unresolved deliveries.`);
   }
   return <section ref={picker} className="sub-picker" data-pane={pane} aria-label={t("选择收件人", "Choose recipients")}>
       <header className="sub-picker-head"><div><h2>{t("选择收件人", "Choose recipients")}</h2>
@@ -197,7 +192,8 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
               {t("移除匹配", "Remove matching")} ({matchedSelection.length})</button>}
           </div>}</div>
           <ul className="sub-picker-list" ref={resultsList}>{pageMatches.map(({editor:e}) => {
-            const intake = intakeOf(e), checked = chosen.has(e.id), last = lastAccepted.get(normalize(e.email));
+            const intake = intakeOf(e), checked = chosen.has(e.id);
+            const {lastSubmission: last, pending} = deliveryFor(e) ?? {};
             return <li key={e.id} className="sub-picker-row" data-selected={checked}>
               <label className="sub-picker-contact"><input type="checkbox" aria-label={e.name + " · " + e.email}
                 disabled={!checked && !["direct", "contact_first"].includes(intake)} checked={checked}
@@ -209,6 +205,9 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
               {e.platformNote && <p className="sub-picker-note"><b>{t("征稿要求", "Guidelines")}</b> {e.platformNote}</p>}
               {e.note && <p className="sub-picker-note"><b>{t("私人备注", "Private note")}</b> {e.note}</p>}
               {last && <small className="sub-picker-date">{t("本稿最近投递", "Last submission of this title")} · {new Date(last*1000).toLocaleDateString(lang)}</small>}
+              {!!pending?.length && <small className="sub-picker-date">
+                <PendingDeliveryNotice pending={pending} /> · {t("请核实后单独勾选", "Check before selecting individually")}
+              </small>}
               {(pendingContact === e.id || (checked && intake === "contact_first" && !approved.has(e.id))) && <div className="sub-picker-permission">
                 <span>{t("这位编辑要求先联系。", "This editor requires prior contact.")}</span>
                 <button type="button" className="mini-action" onClick={() => acceptContact(e.id)}>{t("已联系并获得同意", "I have the editor’s permission")}</button></div>}

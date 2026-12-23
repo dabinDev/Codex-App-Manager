@@ -693,6 +693,16 @@ const inspectionStates = new Set(["match", "mismatch", "missing", "invalid", "un
 function guardInspectionReport(report: InspectionReport): InspectionReport {
   const r: unknown = report;
   const state = (v: unknown) => typeof v === "string" && inspectionStates.has(v);
+  const effort = (v: unknown) => typeof v === "string" && ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].includes(v);
+  if (isRecord(r) && r.codexChecks !== undefined) {
+    const checks = r.codexChecks;
+    if (r.source !== "codexFiles" || !isRecord(checks) || !state(checks.catalog) ||
+        !(checks.effort === null || state(checks.effort)) || !(checks.planEffort === null || state(checks.planEffort)) ||
+        !Array.isArray(checks.supportedEfforts) || !checks.supportedEfforts.every(effort) ||
+        !(checks.currentEffort === null || effort(checks.currentEffort) && checks.supportedEfforts.includes(checks.currentEffort))) {
+      throw contractError("Codex configuration checks");
+    }
+  }
   if (!isRecord(r) || !["codexFiles", "traeProcess", "lastImport"].includes(String(r.source)) ||
       !Array.isArray(r.files) || !r.files.every(f => isRecord(f) && typeof f.path === "string" && state(f.state)) ||
       !Array.isArray(r.models) || !r.models.every(m => typeof m === "string") || !state(r.modelState) ||
@@ -764,7 +774,7 @@ function modelImportRequestError(
 }
 
 function guardApiConfigModels(models: string[]): string[] {
-  if (!modelIdsAreValid(models, true)) throw contractError("API model list");
+  if (!isModelCatalog(models)) throw contractError("API model list");
   return models;
 }
 
@@ -816,6 +826,9 @@ function guardTraeCodeImport(report: TraeCodeImportReport): TraeCodeImportReport
     !nonNegativeInteger(value.removedCount) ||
     !Array.isArray(value.addedModels) ||
     !modelIdsAreValid(value.addedModels, true) ||
+    ![value.missingModels, value.unverifiedModels, value.skippedModels].every(
+      (ids) => ids === undefined || modelIdsAreValid(ids, true),
+    ) ||
     !Array.isArray(value.failedModels) ||
     !value.failedModels.every(
       (failure) =>

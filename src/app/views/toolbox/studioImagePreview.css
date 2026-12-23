@@ -9,6 +9,14 @@
   overflow-y: auto;
 }
 .studio-preview-heading { flex-wrap: wrap; justify-content: space-between; min-height: 30px; }
+.studio-recent {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--fs-label);
+}
+.studio-recent select { flex: 1 1 130px; min-width: 0; width: 100%; text-overflow: ellipsis; }
 .studio-comparison, .studio-empty-preview, .studio-generation-pending {
   flex: 1 0 165px;
   min-height: 0;

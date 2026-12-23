@@ -262,6 +262,53 @@ describe("ModelImportSheet", () => {
     expect(review).toBeEnabled();
   });
 
+  it("includes deleted, uncertain and skipped TRAE models in partial reports", async () => {
+    localStorage.setItem("cam.lang", "zh-CN");
+    vi.mocked(managerApi.apiConfigProbeTraeCode)
+      .mockResolvedValueOnce({ installed: true, running: true, cdpReady: true, restartRequired: false });
+    vi.mocked(managerApi.apiConfigImportTraeCode).mockResolvedValueOnce({
+      outcome: "partial", removedCount: 1, addedModels: [],
+      failedModels: [{ modelId: "grok-4", errorCode: "traecode_verify_failed" }],
+      missingModels: ["grok-4"], unverifiedModels: ["gemini-2.5-pro"], skippedModels: ["claude-sonnet-4"],
+      restarted: false, errorCode: "traecode_verify_failed",
+    });
+    render(<ThemeProvider><I18nProvider>
+      <ModelImportSheet destination="traecode" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+    </I18nProvider></ThemeProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: /勾选当前结果 \(3\)/ }));
+    fireEvent.click(screen.getByRole("button", { name: "查看 TraeCode 导入" }));
+    fireEvent.click(await screen.findByRole("button", { name: "导入到 TraeCode" }));
+    await screen.findByText(/以下模型未恢复/);
+    const report = screen.getByRole("alert");
+    expect(report).toHaveTextContent(/未恢复.*grok-4/);
+    expect(report).toHaveTextContent(/待核实.*gemini-2.5-pro/);
+    expect(report).toHaveTextContent(/未处理.*claude-sonnet-4/);
+  });
+
+  it.each(["codex", "traecode"] as const)("pages a 257-model %s catalog and permits a subset from its last page", async (destination) => {
+    const ids = Array.from({ length: 257 }, (_, i) => "gpt-5.4-" + i);
+    vi.mocked(destination === "codex" ? api.apiConfigModels : api.apiConfigTraeCodeModels).mockResolvedValueOnce(ids);
+    render(<ThemeProvider><I18nProvider>
+      <ModelImportSheet destination={destination} apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+    </I18nProvider></ThemeProvider>);
+    const search = await screen.findByRole("searchbox");
+    expect(screen.queryByRole("checkbox", { name: ids[256] })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Select matching models/ }));
+    expect(screen.getByRole("alert")).toHaveTextContent("256");
+    fireEvent.click(screen.getByRole("button", { name: /Deselect matching models/ }));
+    fireEvent.change(search, { target: { value: ids[256] } });
+    fireEvent.click(screen.getByRole("checkbox", { name: ids[256] }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    if (destination === "codex") {
+      expect(screen.getByRole("combobox")).toHaveValue(ids[256]);
+      fireEvent.click(screen.getByRole("checkbox", { name: /If Codex is running/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Back up and replace" }));
+      expect(managerApi.apiConfigImportCodex).toHaveBeenCalledWith(KEY.id, [ids[256]], ids[256]);
+    } else {
+      expect(screen.getByRole("button", { name: "Review TraeCode import" })).toBeEnabled();
+    }
+  });
+
   it("shows only GPT models in the Codex model selector", async () => {
     vi.mocked(managerApi.apiConfigModels).mockResolvedValue(["gpt-6.1-sol", "gpt-5.5", "grok-3", "gemini-2.5-pro", "claude-sonnet-4"]);
     render(

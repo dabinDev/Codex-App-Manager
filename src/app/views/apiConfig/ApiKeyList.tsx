@@ -70,7 +70,7 @@ export function ApiKeyList({
   initialErrorCode: string | null;
   onKeysChange: (keys: ApiConfigKeyListModel) => void;
   onSessionChange: (session: ApiConfigSession) => void;
-  onLogout: (session: ApiConfigSession) => void;
+  onLogout: (session: ApiConfigSession, reason: "expired" | "manual") => void;
 }) {
   const { t, lang } = useI18n();
   const zh = lang.startsWith("zh");
@@ -235,7 +235,7 @@ export function ApiKeyList({
           connection: "signed_out" as const,
           warning: code,
         }));
-        onLogout({ ...signedOut, warning: signedOut.warning ?? code });
+        onLogout({ ...signedOut, warning: signedOut.warning ?? code }, "expired");
       } else {
         setActionError(code);
       }
@@ -262,7 +262,7 @@ export function ApiKeyList({
     setLoggingOut(true);
     setActionError(null);
     try {
-      onLogout(await managerApi.apiConfigLogout());
+      onLogout(await managerApi.apiConfigLogout(), "manual");
     } catch (cause) {
       setActionError(errorCode(cause) ?? "unknown");
     } finally {

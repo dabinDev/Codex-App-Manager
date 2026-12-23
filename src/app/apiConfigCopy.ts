@@ -3,6 +3,16 @@ import { BRAND, BRAND_SERVICE_NAME, siteHost } from "./brand";
 const SERVICE_LABEL = `${siteHost(BRAND.sites.service)} · OpenAI`;
 
 const EN = {
+  "config.inspectCatalog": "Model catalog",
+  "config.inspectEffort": "Reasoning effort",
+  "config.inspectPlanEffort": "Plan mode effort",
+  "config.inspectLevels": "Supported levels",
+  "config.codexSubset": "This key has {n} GPT models. Select up to {max} and choose a default. After backup, the selection will replace your local catalog. Reasoning levels are configured automatically.",
+  "config.traeMissing": "Missing after import. Restore these models",
+  "config.traeUnverified": "Check these models in TraeCode before retrying",
+  "config.traeSkipped": "Not processed",
+  "config.error.traecodeVerifyFailed": "The updated model could not be verified. Check your personal models in TraeCode before retrying.",
+  "config.error.traecodeModelConflict": "TraeCode could not safely replace this model. Check personal entries with the same ID.",
   "config.inspect": "Check local configuration",
   "config.inspectionTitle": "{app} configuration",
   "config.inspectionLoading": "Reading configuration…",
@@ -182,6 +192,16 @@ export type ApiConfigCopyKey = keyof typeof EN;
 type ApiConfigCopy = Record<ApiConfigCopyKey, string>;
 
 const ZH_CN: ApiConfigCopy = {
+  "config.inspectCatalog": "模型目录",
+  "config.inspectEffort": "思考等级",
+  "config.inspectPlanEffort": "计划模式思考等级",
+  "config.inspectLevels": "可选等级",
+  "config.codexSubset": "此密钥有 {n} 个 GPT 模型。请勾选最多 {max} 个并指定默认模型。备份后会用所选模型替换本机目录，自动配置思考等级。",
+  "config.traeMissing": "以下模型未恢复，请重新配置",
+  "config.traeUnverified": "以下模型待核实，请先在 TraeCode 中检查",
+  "config.traeSkipped": "以下模型未处理",
+  "config.error.traecodeVerifyFailed": "未能核实写入结果，请先在 TraeCode 的个人模型列表中检查，再决定是否重试。",
+  "config.error.traecodeModelConflict": "无法安全替换同名模型，请先检查 TraeCode 中相同 ID 的个人模型。",
   "config.inspect": "检查当前配置",
   "config.inspectionTitle": "{app} 配置检查",
   "config.inspectionLoading": "正在读取配置…",

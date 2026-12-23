@@ -50,6 +50,10 @@ pub enum TraeCodeError {
     AddFailed,
     #[error("TraeCode model list refresh failed")]
     RefreshFailed,
+    #[error("TraeCode did not confirm the requested model change")]
+    VerifyFailed,
+    #[error("TraeCode cannot safely replace the existing personal model")]
+    ModelConflict,
     #[error("TraeCode model services are unavailable")]
     ServiceUnavailable,
     #[error("TraeCode model cache format is invalid")]
@@ -77,6 +81,8 @@ impl TraeCodeError {
             Self::DeleteFailed => "traecode_delete_failed",
             Self::AddFailed => "traecode_add_failed",
             Self::RefreshFailed => "traecode_refresh_failed",
+            Self::VerifyFailed => "traecode_verify_failed",
+            Self::ModelConflict => "traecode_model_conflict",
             Self::ServiceUnavailable => "traecode_service_unavailable",
             Self::ModelCacheInvalid => "traecode_model_cache_invalid",
             Self::ModelApiIncompatible => "traecode_model_api_incompatible",

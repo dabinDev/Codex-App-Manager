@@ -255,6 +255,7 @@ describe("ApiKeyList", () => {
     const user = userEvent.setup();
     api.apiConfigInspectLocal.mockResolvedValueOnce({
       ...INSPECTION, models: ["old-model"], keySuffix: "9876", keyState: "mismatch",
+      codexChecks: { catalog: "missing", effort: "invalid", planEffort: "invalid", currentEffort: null, supportedEfforts: [] },
     });
     renderKeyList(list([activeKey()]));
     const panel = await openCodexWrite(user);
@@ -265,8 +266,12 @@ describe("ApiKeyList", () => {
     expect(dialog.getByText("••••9876")).toBeVisible();
     expect(dialog.getByText(WRITE_REPORT.configPath)).toBeVisible();
     expect(dialog.getByText(WRITE_REPORT.authPath)).toBeVisible();
+    expect(dialog.getByText("Model catalog")).toBeVisible();
+    expect(dialog.getByText("Reasoning effort")).toBeVisible();
+    expect(dialog.getByText("Plan mode effort")).toBeVisible();
     await user.click(dialog.getByRole("button", { name: "Check again" }));
     expect(await dialog.findByText("••••4321")).toBeVisible();
+    expect(dialog.queryByText("Model catalog")).toBeNull();
     expect(dialog.getAllByText("Matches")).toHaveLength(3);
     expect(api.apiConfigInspectLocal.mock.calls).toEqual([[1, "codex"], [1, "codex"]]);
     expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
@@ -494,7 +499,7 @@ describe("ApiKeyList", () => {
     await waitFor(() => expect(onLogout).toHaveBeenCalledWith(expect.objectContaining({
       authenticated: false,
       email: "saved@example.com",
-    })));
+    }), "expired"));
   });
 
   it("shows stale and empty states explicitly", () => {

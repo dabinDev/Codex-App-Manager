@@ -55,7 +55,9 @@ export function ConfigInspectionSheet({ apiKey, destination, availableModels, on
   if (codex && modelState === "present" && availableModels && report?.models.length) {
     modelState = report.models.every((model) => availableModels.includes(model)) ? "match" : "mismatch";
   }
-  const states = report ? [...report.files.map((file) => file.state), modelState, report.serviceState, report.keyState] : [];
+  const checks = codex ? report?.codexChecks : undefined;
+  const states = report ? [...report.files.map((file) => file.state), modelState, report.serviceState, report.keyState,
+    checks?.catalog, checks?.effort, checks?.planEffort] : [];
   const needsConfiguration = states.some((s) => s === "missing" || s === "mismatch" || s === "invalid");
   const locked = states.includes("locked");
   const checkPath = states.some((s) => s === "invalid" || s === "unreadable");
@@ -89,6 +91,26 @@ export function ConfigInspectionSheet({ apiKey, destination, availableModels, on
                 {report.models.map((model) => <code dir="auto" key={model}>{model}</code>)}
               </dd>
             </div>
+            {checks && <>
+              <div>
+                <dt>{t("config.inspectCatalog")}</dt>
+                <dd><Status state={checks.catalog} /></dd>
+              </div>
+              {checks.effort && <div>
+                <dt>{t("config.inspectEffort")}</dt>
+                <dd><Status state={checks.effort} />
+                  {checks.currentEffort && <code>{checks.currentEffort}</code>}
+                </dd>
+              </div>}
+              {checks.supportedEfforts.length > 0 && <div>
+                <dt>{t("config.inspectLevels")}</dt>
+                <dd><code dir="ltr">{checks.supportedEfforts.join(" · ")}</code></dd>
+              </div>}
+              {checks.planEffort && <div>
+                <dt>{t("config.inspectPlanEffort")}</dt>
+                <dd><Status state={checks.planEffort} /></dd>
+              </div>}
+            </>}
             <div>
               <dt>{t("config.inspectService")}</dt>
               <dd><Status state={report.serviceState} />{report.serviceUrl && <code dir="ltr">{report.serviceUrl}</code>}</dd>

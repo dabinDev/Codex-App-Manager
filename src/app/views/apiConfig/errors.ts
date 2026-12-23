@@ -47,6 +47,8 @@ const ERROR_KEYS: Record<string, TKey> = {
   traecode_cdp_protocol: "config.error.traecodeCdpProtocol",
   traecode_connectivity_rejected: "config.error.traecodeConnectivityRejected",
   traecode_delete_failed: "config.error.traecodeDeleteFailed",
+  traecode_verify_failed: "config.error.traecodeVerifyFailed",
+  traecode_model_conflict: "config.error.traecodeModelConflict",
   traecode_add_failed: "config.error.traecodeAddFailed",
   traecode_refresh_failed: "config.error.traecodeRefreshFailed",
   traecode_service_unavailable: "config.error.traecodeServiceUnavailable",

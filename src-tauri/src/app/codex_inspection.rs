@@ -6,7 +6,10 @@ use serde_json::Value as Json;
 use toml::Value as Toml;
 use url::Url;
 
-use super::config_inspection::{CheckState, InspectedFile, InspectionReport, InspectionSource};
+use super::codex_model_config::{model_metadata, CATALOG_NAME, MANAGED_PROVIDER};
+use super::config_inspection::{
+    CheckState, CodexChecks, InspectedFile, InspectionReport, InspectionSource,
+};
 use super::orange_api::ORANGE_BASE_URL;
 
 // The writer replaces these files atomically. A handle that shares reads but
@@ -154,6 +157,124 @@ fn key_suffix(key: &str) -> Option<String> {
     Some(key[key.len() - 4..].to_owned())
 }
 
+// Only inspect our own fixed path. Never follow a user-supplied catalog path
+// or return untrusted IDs or arbitrary config values to the webview.
+fn check_managed_catalog(home: &Path, config: &Toml, report: &mut InspectionReport) -> CheckState {
+    let path = home.join(CATALOG_NAME);
+    match config.get("model_catalog_json") {
+        None => return CheckState::Missing,
+        Some(value) if value.as_str().map(Path::new) == Some(path.as_path()) => {}
+        _ => return CheckState::Mismatch,
+    }
+    let catalog = match inspect_file(&path, &mut report.files, |bytes| {
+        serde_json::from_slice::<Json>(bytes).ok()
+    }) {
+        Ok(doc) => doc,
+        Err(state) => return state,
+    };
+    let Some(entries) = catalog["models"].as_array() else {
+        return CheckState::Invalid;
+    };
+    let ids: Option<Vec<_>> = entries
+        .iter()
+        .map(|m| m["slug"].as_str().map(str::to_owned))
+        .collect();
+    let Some(ids) = ids else {
+        return CheckState::Invalid;
+    };
+    let Ok(normalized) = super::codex_model_config::normalize_model_selection(&ids) else {
+        return CheckState::Invalid;
+    };
+    if normalized != ids
+        || super::codex_model_config::ensure_codex_models(&ids).is_err()
+        || !report.models.first().is_some_and(|id| ids.contains(id))
+    {
+        return CheckState::Mismatch;
+    }
+    for (index, (entry, id)) in entries.iter().zip(ids).enumerate() {
+        let expected = model_metadata(&id);
+        let policy = &entry["truncation_policy"];
+        let instructions = if expected["model_messages"].is_object() {
+            &entry["model_messages"]["instructions_template"]
+        } else {
+            &entry["base_instructions"]
+        };
+        if entry["priority"].as_u64() != Some(index as u64 + 1)
+            || !entry["support_verbosity"].is_boolean()
+            || !entry["experimental_supported_tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().all(Json::is_string))
+            || entry["shell_type"] != expected["shell_type"]
+            || !instructions.as_str().is_some_and(|s| !s.trim().is_empty())
+            || !entry["display_name"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+            || !matches!(policy["mode"].as_str(), Some("tokens" | "bytes"))
+            || !policy["limit"].as_u64().is_some_and(|n| n > 0)
+        {
+            return CheckState::Invalid;
+        }
+        if entry["visibility"] != "list"
+            || entry["supported_in_api"] != true
+            || entry["default_reasoning_level"] != expected["default_reasoning_level"]
+            || !entry["supported_reasoning_levels"]
+                .as_array()
+                .is_some_and(|actual| {
+                    actual.iter().all(|level| level["description"].is_string())
+                        && actual.iter().map(|level| &level["effort"]).eq(expected
+                            ["supported_reasoning_levels"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|level| &level["effort"]))
+                })
+        {
+            return CheckState::Mismatch;
+        }
+    }
+    CheckState::Match
+}
+
+fn managed_checks(home: &Path, config: &Toml, report: &mut InspectionReport) -> CodexChecks {
+    let catalog = check_managed_catalog(home, config, report);
+    let Some(model) = report.models.first() else {
+        return CodexChecks {
+            catalog,
+            ..Default::default()
+        };
+    };
+    let metadata = model_metadata(model);
+    let supported_efforts: Vec<_> = metadata["supported_reasoning_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|level| level["effort"].as_str().map(str::to_owned))
+        .collect();
+    let check = |key: &str, required| match config.get(key) {
+        None if required => Some(CheckState::Missing),
+        None => None,
+        Some(value) => Some(match value.as_str() {
+            Some(level) if supported_efforts.iter().any(|s| s == level) => CheckState::Match,
+            Some(_) => CheckState::Mismatch,
+            None => CheckState::Invalid,
+        }),
+    };
+    let effort = check("model_reasoning_effort", !supported_efforts.is_empty());
+    let plan_effort = check("plan_mode_reasoning_effort", false);
+    let current_effort = config
+        .get("model_reasoning_effort")
+        .and_then(Toml::as_str)
+        .filter(|_| effort == Some(CheckState::Match))
+        .map(str::to_owned);
+    CodexChecks {
+        catalog,
+        effort,
+        plan_effort,
+        current_effort,
+        supported_efforts,
+    }
+}
+
 pub fn inspect_at(home: &Path, selected_key: &str) -> InspectionReport {
     let mut report = InspectionReport {
         source: InspectionSource::CodexFiles,
@@ -213,6 +334,9 @@ pub fn inspect_at(home: &Path, selected_key: &str) -> InspectionReport {
                         report.model_state = CheckState::Invalid;
                     }
                 }
+            }
+            if id == Some(MANAGED_PROVIDER) {
+                report.codex_checks = Some(managed_checks(home, config, &mut report));
             }
             // A matching unused provider does not determine this Codex session's endpoint.
             let endpoint = if builtin && provider.is_none() {
@@ -289,6 +413,14 @@ mod tests {
                 merge_codex_config(None, &url, &self.0.join(CATALOG_NAME), "gpt-5").unwrap();
             self.write("config.toml", config);
             self.write("auth.json", merge_codex_auth(None, key).unwrap());
+            self.write(
+                CATALOG_NAME,
+                crate::app::codex_model_config::build_model_catalog(&[
+                    "gpt-5".into(),
+                    "gpt-6.3-astra".into(),
+                ])
+                .unwrap(),
+            );
         }
     }
 
@@ -296,6 +428,128 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn inspects_writer_output_for_all_bundled_gpt_models_and_gateway_aliases() {
+        let files = Fixture::new();
+        files.generated("fixture-key");
+        let bundled: Json =
+            serde_json::from_str(include_str!("../../data/codex-models-0.164.0.json")).unwrap();
+        let mut ids = vec!["gpt-5".to_owned(), "gpt-6.3-astra".to_owned()];
+        ids.extend(
+            bundled["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|entry| entry["slug"].as_str())
+                .filter(|id| id.starts_with("gpt-"))
+                .map(str::to_owned),
+        );
+        let bytes = crate::app::codex_model_config::build_model_catalog(&ids).unwrap();
+        files.write(CATALOG_NAME, &bytes);
+        let checks = || serde_json::to_value(inspect_at(&files.0, "fixture-key")).unwrap();
+        assert_eq!(checks()["codexChecks"]["catalog"], "match");
+
+        let mut damaged: Json = serde_json::from_slice(&bytes).unwrap();
+        let official = damaged["models"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["slug"] == "gpt-5.5")
+            .unwrap();
+        official["model_messages"]["instructions_template"] = serde_json::json!("  ");
+        files.write(CATALOG_NAME, damaged.to_string());
+        assert_eq!(checks()["codexChecks"]["catalog"], "invalid");
+    }
+
+    #[test]
+    fn managed_catalog_checks_cover_missing_malformed_stale_and_external_files() {
+        let files = Fixture::new();
+        let checks = || serde_json::to_value(inspect_at(&files.0, "fixture-key")).unwrap();
+        files.generated("fixture-key");
+        let catalog = files.0.join(CATALOG_NAME);
+        let before = fs::read(&catalog).unwrap();
+        let ok = checks();
+        assert_eq!(ok["codexChecks"]["catalog"], "match");
+        assert_eq!(ok["codexChecks"]["effort"], "match");
+        assert_eq!(ok["codexChecks"]["currentEffort"], "medium");
+        assert_eq!(
+            ok["codexChecks"]["supportedEfforts"],
+            serde_json::json!(["low", "medium", "high"])
+        );
+        assert_eq!(ok["files"].as_array().unwrap().len(), 3);
+        fs::remove_file(&catalog).unwrap();
+        assert_eq!(checks()["codexChecks"]["catalog"], "missing");
+        assert!(!catalog.exists());
+        files.write(CATALOG_NAME, "{");
+        assert_eq!(checks()["codexChecks"]["catalog"], "invalid");
+        let mut data: Json = serde_json::from_slice(&before).unwrap();
+        for field in [
+            "truncation_policy",
+            "experimental_supported_tools",
+            "support_verbosity",
+            "shell_type",
+            "base_instructions",
+            "priority",
+        ] {
+            let mut damaged = data.clone();
+            damaged["models"][0].as_object_mut().unwrap().remove(field);
+            files.write(CATALOG_NAME, damaged.to_string());
+            assert_eq!(checks()["codexChecks"]["catalog"], "invalid", "{field}");
+        }
+        let mut damaged = data.clone();
+        damaged["models"][0]["priority"] = serde_json::json!("1");
+        files.write(CATALOG_NAME, damaged.to_string());
+        assert_eq!(checks()["codexChecks"]["catalog"], "invalid");
+        let mut damaged = data.clone();
+        damaged["models"][0]["truncation_policy"]["limit"] = serde_json::json!("oops");
+        files.write(CATALOG_NAME, damaged.to_string());
+        assert_eq!(checks()["codexChecks"]["catalog"], "invalid");
+        for bad in ["", "unsupported"] {
+            let mut damaged = data.clone();
+            damaged["models"][0]["shell_type"] = serde_json::json!(bad);
+            files.write(CATALOG_NAME, damaged.to_string());
+            assert_eq!(checks()["codexChecks"]["catalog"], "invalid");
+        }
+        data["models"][1]["supported_reasoning_levels"] = serde_json::json!([]);
+        files.write(CATALOG_NAME, data.to_string());
+        assert_eq!(checks()["codexChecks"]["catalog"], "mismatch");
+        data["models"].as_array_mut().unwrap().remove(0);
+        files.write(CATALOG_NAME, data.to_string());
+        assert_eq!(checks()["codexChecks"]["catalog"], "mismatch");
+        files.write("config.toml", "model_provider='app_manager'\nmodel='gpt-5'\nmodel_catalog_json='C:/fixture-key/external'");
+        let wrong = checks();
+        assert_eq!(wrong["codexChecks"]["catalog"], "mismatch");
+        assert_eq!(wrong["files"].as_array().unwrap().len(), 2);
+        assert!(!wrong.to_string().contains("fixture-key"));
+        files.write("config.toml", "model='gpt-5'");
+        assert!(checks().get("codexChecks").is_none());
+    }
+
+    #[test]
+    fn reports_invalid_current_and_plan_efforts_without_echoing_untrusted_values() {
+        let files = Fixture::new();
+        files.generated("test-key");
+        let path = files.0.join("config.toml");
+        let mut config = fs::read_to_string(&path)
+            .unwrap()
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        config["model_reasoning_effort"] = toml_edit::value("none");
+        config["plan_mode_reasoning_effort"] = toml_edit::value("bad-private-string");
+        files.write("config.toml", config.to_string());
+        let check = || serde_json::to_value(inspect_at(&files.0, "test-key")).unwrap();
+        let result = check();
+        assert_eq!(result["codexChecks"]["effort"], "mismatch");
+        assert_eq!(result["codexChecks"]["planEffort"], "mismatch");
+        assert!(!result.to_string().contains("bad-private-string"));
+        config.remove("model_reasoning_effort");
+        config["plan_mode_reasoning_effort"] = toml_edit::value("high");
+        files.write("config.toml", config.to_string());
+        assert_eq!(check()["codexChecks"]["effort"], "missing");
+        assert_eq!(check()["codexChecks"]["planEffort"], "match");
+        assert_eq!(fs::read_to_string(path).unwrap(), config.to_string());
     }
 
     #[test]

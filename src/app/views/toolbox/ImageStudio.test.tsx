@@ -6,6 +6,7 @@ import { navLocked } from "../../navLock";
 import { managerApi } from "../../../services/managerApi";
 import { onDroppedImages, type ImageReference } from "../../../services/imageReference";
 import { ImageStudio } from "./ImageStudio";
+import { clearStudioSession } from "./studioSession";
 import { StudioImagePreview } from "./StudioImagePreview";
 import { imageStudioCopy } from "./imageStudioCopy";
 import { PromptCoverLoader } from "../../../services/promptCovers";
@@ -33,6 +34,7 @@ function openStudio(onOpenConfig?: () => void) {
   return render(<I18nProvider><ImageStudio onOpenConfig={onOpenConfig} /></I18nProvider>);
 }
 beforeEach(() => {
+  clearStudioSession();
   vi.resetAllMocks();
   vi.mocked(onDroppedImages).mockResolvedValue(() => {});
   localStorage.setItem("cam.lang", "en");
@@ -44,6 +46,201 @@ beforeEach(() => {
 });
 
 describe("Image Studio", () => {
+  it("keeps the submitted image, draft, references and selected settings across navigation", async () => {
+    api.generateTomatoImage.mockResolvedValueOnce({ dataUrl });
+    api.tomatoImageModels.mockResolvedValue(["gpt-image-1.5", "gpt-image-2"]);
+    const view = openStudio();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Image model" }), "gpt-image-1.5");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Image size" }), "1536x1024");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Quality" }), "high");
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile("scene.png"));
+    const prompt = await screen.findByRole("textbox", { name: "Edit instructions" });
+    await user.type(prompt, "Keep @");
+    await user.click(await screen.findByRole("option", { name: /Image 1/ }));
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    await screen.findByRole("img", { name: "Generated image" });
+    view.unmount();
+    openStudio();
+    expect(await screen.findByRole("img", { name: "Generated image" })).toHaveAttribute("src", dataUrl);
+    expect(screen.getByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
+    const restored = screen.getByRole("textbox", { name: "Edit instructions" });
+    expect(restored).toHaveTextContent("Keep");
+    expect(restored.querySelector("[data-reference-id]")).not.toBeNull();
+    expect(await screen.findByRole("combobox", { name: "Image model" })).toHaveValue("gpt-image-1.5");
+    expect(screen.getByRole("combobox", { name: "Image size" })).toHaveValue("1536x1024");
+    expect(screen.getByRole("combobox", { name: "Quality" })).toHaveValue("high");
+    expect(api.generateTomatoImage).toHaveBeenCalledOnce();
+    expect(api.saveStudioImage).not.toHaveBeenCalled();
+    expect(JSON.stringify(localStorage)).not.toContain(dataUrl);
+  });
+
+  it("does not reveal a private image until account confirmation or after switching accounts", async () => {
+    api.generateTomatoImage.mockResolvedValueOnce({ dataUrl });
+    const view = openStudio();
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "Private");
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    await screen.findByRole("img", { name: "Generated image" });
+    view.unmount();
+    const session = await api.apiConfigSession();
+    let confirm!: (session: Awaited<ReturnType<typeof api.apiConfigSession>>) => void;
+    api.apiConfigSession.mockReturnValueOnce(new Promise((resolve) => { confirm = resolve; }));
+    openStudio();
+    expect(screen.queryByDisplayValue("Private")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Generated image" })).toBeNull();
+    await act(async () => confirm({ ...session, email: "other@example.invalid" }));
+    expect(await screen.findByRole("textbox", { name: "Prompt" })).toHaveValue("");
+    expect(screen.queryByRole("img", { name: "Generated image" })).toBeNull();
+  });
+
+  it("waits for fresh account keys before revealing cached content, including after a stale response", async () => {
+    const view = openStudio();
+    await screen.findByRole("combobox", { name: "Image model" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Private" } });
+    view.unmount();
+    let resolve!: (keys: Awaited<ReturnType<typeof api.imageStudioKeys>>) => void;
+    api.imageStudioKeys.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    openStudio();
+    await waitFor(() => expect(api.imageStudioKeys).toHaveBeenCalledTimes(2));
+    expect(screen.queryByDisplayValue("Private")).toBeNull();
+    await act(async () => resolve({ items: [key], stale: true, fetchedAtUnix: 1 }));
+    expect(screen.queryByDisplayValue("Private")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Prompt" })).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh keys" }));
+    expect(await screen.findByRole("textbox", { name: "Prompt" })).toHaveValue("Private");
+  });
+
+  it("allows a fresh draft when key verification fails and keeps those edits on recovery", async () => {
+    const view = openStudio();
+    await screen.findByRole("combobox", { name: "Image model" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Private" } });
+    view.unmount();
+    api.imageStudioKeys.mockRejectedValueOnce({ code: "orange_network" });
+    openStudio();
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: "Refresh keys" });
+    expect(screen.queryByDisplayValue("Private")).toBeNull();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    await user.type(await screen.findByRole("textbox", { name: "Edit instructions" }), "New scene");
+    await user.click(screen.getByRole("button", { name: "Refresh keys" }));
+    await screen.findByRole("combobox", { name: "Image model" });
+    expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveTextContent("New scene");
+    expect(screen.getByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
+    expect(api.generateTomatoImage).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("keeps an expired draft private until the original account returns (same: %s)", async (same) => {
+    api.generateTomatoImage.mockResolvedValueOnce({ dataUrl }).mockRejectedValueOnce({ code: "orange_signed_out" });
+    const go = vi.fn();
+    const view = openStudio(go);
+    const user = userEvent.setup();
+    await screen.findByRole("combobox", { name: "Image model" });
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    await user.type(await screen.findByRole("textbox", { name: "Edit instructions" }), "Private skyline");
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    await screen.findByRole("img", { name: "Generated image" });
+    await user.click(screen.getByRole("button", { name: "Apply edits" }));
+    const signIn = await screen.findByRole("button", { name: "Open API configuration" });
+    expect(screen.queryByRole("img", { name: "Reference image" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Prompt" })).toHaveValue("");
+    await user.click(signIn);
+    view.unmount();
+    if (!same) api.apiConfigSession.mockResolvedValueOnce({ ...await api.apiConfigSession(), email: "other@example.invalid" });
+    openStudio();
+    await screen.findByRole("combobox", { name: "Image model" });
+    if (same) {
+      expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveTextContent("Private skyline");
+      expect(screen.getByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
+      expect(screen.getByRole("img", { name: "Previous result" })).toHaveAttribute("src", dataUrl);
+    } else {
+      expect(screen.getByRole("textbox", { name: "Prompt" })).toHaveValue("");
+      expect(screen.queryByRole("img", { name: "Reference image" })).toBeNull();
+      expect(screen.queryByRole("img", { name: "Previous result" })).toBeNull();
+    }
+    expect(api.generateTomatoImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not reuse a prior session when the same account signs in after logout", async () => {
+    const view = openStudio();
+    await screen.findByRole("combobox", { name: "Image model" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Private" } });
+    view.unmount();
+    clearStudioSession();
+    openStudio();
+    await screen.findByRole("combobox", { name: "Image model" });
+    expect(screen.getByRole("textbox", { name: "Prompt" })).toHaveValue("");
+  });
+
+  it("browses up to four session results and saves the selected image without regenerating it", async () => {
+    const view = openStudio();
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "Variations");
+    for (let i = 1; i <= 5; i++) {
+      api.generateTomatoImage.mockResolvedValueOnce({ dataUrl: dataUrl + i });
+      await user.click(screen.getByRole("button", { name: "Generate image" }));
+      expect(await screen.findByRole("img", { name: "Generated image" })).toHaveAttribute("src", dataUrl + i);
+    }
+    const history = screen.getByRole("combobox", { name: "Recent images" });
+    expect(within(history).getAllByRole("option")).toHaveLength(4);
+    await user.selectOptions(history, "2");
+    view.unmount();
+    openStudio();
+    expect(await screen.findByRole("img", { name: "Generated image" })).toHaveAttribute("src", dataUrl + 2);
+    await user.click(screen.getByRole("button", { name: "Save image" }));
+    expect(api.saveStudioImage).toHaveBeenCalledWith(dataUrl + 2);
+    expect(api.generateTomatoImage).toHaveBeenCalledTimes(5);
+  });
+
+  it("retains an older image label after a failed request across navigation until a new success", async () => {
+    api.generateTomatoImage.mockResolvedValueOnce({ dataUrl }).mockRejectedValueOnce({ code: "orange_timeout" })
+      .mockResolvedValueOnce({ dataUrl: dataUrl + "3" });
+    const user = userEvent.setup();
+    const first = openStudio();
+    const prompt = screen.getByRole("textbox", { name: "Prompt" });
+    await user.type(prompt, "Morning");
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    await screen.findByRole("img", { name: "Generated image" });
+    await user.clear(prompt);
+    await user.type(prompt, "Evening");
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    await screen.findByRole("alert");
+    first.unmount();
+    const restored = openStudio();
+    expect(await screen.findByRole("textbox", { name: "Prompt" })).toHaveValue("Evening");
+    expect(screen.getByRole("img", { name: "Previous result" })).toHaveAttribute("src", dataUrl);
+    expect(screen.getByRole("alert")).toHaveTextContent(/another charge/i);
+    expect(screen.queryByText("Image is ready.")).toBeNull();
+    expect(api.generateTomatoImage).toHaveBeenCalledTimes(2);
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), " sky");
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    expect(await screen.findByRole("img", { name: "Generated image" })).toHaveAttribute("src", dataUrl + "3");
+    expect(screen.getByText("Image is ready.")).toBeInTheDocument();
+    restored.unmount();
+    openStudio();
+    expect(await screen.findByRole("img", { name: "Generated image" })).toHaveAttribute("src", dataUrl + "3");
+    expect(screen.queryByText("Image is ready.")).toBeNull();
+    expect(api.generateTomatoImage).toHaveBeenCalledTimes(3);
+  });
+
+  it("distinguishes an older result from a failed generation without automatically retrying", async () => {
+    api.generateTomatoImage.mockResolvedValueOnce({ dataUrl }).mockRejectedValueOnce({ code: "orange_timeout" });
+    openStudio();
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "Light blue");
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    await screen.findByRole("img", { name: "Generated image" });
+    await user.click(screen.getByRole("button", { name: "Generate image" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/another charge/i);
+    expect(screen.queryByText("Image is ready.")).toBeNull();
+    expect(screen.getByRole("img", { name: "Previous result" })).toHaveAttribute("src", dataUrl);
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), " sky");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Image is ready.")).toBeNull();
+    expect(screen.getByRole("img", { name: "Previous result" })).toHaveAttribute("src", dataUrl);
+    expect(api.generateTomatoImage).toHaveBeenCalledTimes(2);
+  });
+
   it("restores the draft after applying a template without bringing back a deleted image", async () => {
     api.generateTomatoImage.mockResolvedValue({ dataUrl });
     openStudio();
@@ -466,6 +663,24 @@ describe("Image Studio", () => {
     expect(api.generateTomatoImage.mock.lastCall?.[0]).not.toHaveProperty("referenceImages");
   });
 
+  it("does not replay a removed sign-in reference after key verification fails", async () => {
+    api.apiConfigSession.mockResolvedValueOnce({ authenticated: false, email: null, remembered: false, connection: "signed_out", warning: null });
+    api.imageStudioKeys.mockRejectedValueOnce({ code: "orange_network" });
+    const guest = openStudio(vi.fn());
+    const user = userEvent.setup();
+    await user.upload(screen.getByLabelText("Reference image", { selector: "input" }), pngFile());
+    await user.click(await screen.findByRole("button", { name: "Open API configuration" }));
+    guest.unmount();
+    const signedIn = openStudio();
+    await screen.findByRole("button", { name: "Refresh keys" });
+    await user.click(screen.getByRole("button", { name: "Remove image" }));
+    signedIn.unmount();
+    openStudio();
+    await screen.findByRole("combobox", { name: "Image model" });
+    expect(screen.queryByRole("img", { name: "Reference image" })).toBeNull();
+    expect(api.generateTomatoImage).not.toHaveBeenCalled();
+  });
+
   it("keeps a chosen reference and edit instructions through sign-in", async () => {
     api.apiConfigSession.mockResolvedValueOnce({ authenticated: false, email: null, remembered: false, connection: "signed_out", warning: null });
     const go = vi.fn();
@@ -480,6 +695,25 @@ describe("Image Studio", () => {
     expect(screen.getByRole("img", { name: "Reference image" })).toHaveAttribute("src", dataUrl);
     expect(screen.getByRole("textbox", { name: "Edit instructions" })).toHaveTextContent("Keep the skyline");
     await waitFor(() => expect(screen.getByRole("button", { name: "Apply edits" })).toBeEnabled());
+  });
+
+  it.each(["failed", "interrupted"])("keeps generation blocked after a reference read was %s across navigation", async (status) => {
+    const view = openStudio();
+    const user = userEvent.setup();
+    await screen.findByRole("combobox", { name: "Image model" });
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "Edit my photo");
+    const dropped = vi.mocked(onDroppedImages).mock.lastCall![0];
+    await act(async () => dropped(() => status === "failed"
+      ? Promise.reject(new Error("unreadable")) : new Promise<ImageReference[]>(() => {})));
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
+    view.unmount();
+    openStudio();
+    await screen.findByRole("combobox", { name: "Image model" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not read the image");
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.getByRole("button", { name: "Generate image" })).toBeEnabled();
+    expect(api.generateTomatoImage).not.toHaveBeenCalled();
   });
 
   it("appends selections in arrival order behind a slow native drop and rejects oversized batches", async () => {

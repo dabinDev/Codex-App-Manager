@@ -7,6 +7,11 @@ const initial: SubmissionMailboxSettings = {
   email: "", fromName: "", host: "", port: 465, username: "", security: "tls", intervalSeconds: 2,
 };
 
+function sameMailboxLogin(a: SubmissionMailboxSettings, b: SubmissionMailboxSettings) {
+  return a.email === b.email && a.username === b.username && a.host === b.host &&
+    a.port === b.port && a.security === b.security;
+}
+
 const providers = [
   { label: "QQ", domain: "qq.com", host: "smtp.qq.com" },
   { label: "网易 163", domain: "163.com", host: "smtp.163.com" },
@@ -51,10 +56,7 @@ export function SubmissionMailbox() {
     : (zh ? "在邮箱设置中开启 SMTP 服务，使用服务商提供的客户端授权码。" : "Enable SMTP in your mailbox settings and use your provider’s app password.");
   const changed = !saved || (Object.keys(initial) as (keyof SubmissionMailboxSettings)[]).some(key => saved[key] !== form[key]) || !!password;
   const dirty = !!password || (Object.keys(initial) as (keyof SubmissionMailboxSettings)[]).some(key => form[key] !== (saved ?? initial)[key]);
-  const sameLogin = !!saved && ["email","host","port","security","username"].every(key => {
-    const field = key as keyof SubmissionMailboxSettings;
-    return saved[field] === form[field];
-  });
+  const sameLogin = !!saved && sameMailboxLogin(saved, form);
   useEffect(() => {
     let active = true;
     submissionApi.getMailbox().then(value => {
@@ -89,9 +91,12 @@ export function SubmissionMailbox() {
       setNotice(words.saved);
     });
   }
-  function edit<K extends keyof SubmissionMailboxSettings>(key: K, value: SubmissionMailboxSettings[K]) {
-    setForm(current => ({ ...current, [key]: value }));
-    setNotice("");
+  function edit(changes: Partial<SubmissionMailboxSettings>) {
+    const next = { ...form, ...changes };
+    const clearSecret = !!password && !sameMailboxLogin(form, next);
+    if (clearSecret) setPassword("");
+    setForm(next);
+    setNotice(clearSecret ? (zh ? "登录设置已更改，已清空刚输入的授权码。" : "Login settings changed. The password you entered was cleared.") : "");
     setError("");
     setRemoval(false);
     setConfirmSelf(false);
@@ -99,17 +104,14 @@ export function SubmissionMailbox() {
   function chooseProvider(domain: string) {
     const choice = providers.find(p => p.domain === domain);
     setAutomaticHost(false);
-    if (choice) setForm(current => ({ ...current, host: choice.host, port: 465, security: "tls" }));
-    else edit("host", "");
-    setError(""); setNotice(""); setConfirmSelf(false); setRemoval(false);
+    edit(choice ? { host: choice.host, port: 465, security: "tls" } : { host: "" });
   }
   function editEmail(email: string) {
-    setForm(current => {
-      const choice = providers.find(p => p.domain === email.split("@")[1]?.trim().toLowerCase());
-      return { ...current, ...(automaticHost ? { host: choice?.host || "", port: 465, security: "tls" as const } : {}),
-        username: current.username === current.email ? email : current.username, email };
+    const choice = providers.find(p => p.domain === email.split("@")[1]?.trim().toLowerCase());
+    edit({
+      email, username: form.username === form.email ? email : form.username,
+      ...(automaticHost ? { host: choice?.host || "", port: 465, security: "tls" } : {}),
     });
-    setNotice(""); setError(""); setRemoval(false); setConfirmSelf(false);
   }
   return <section className="local-submission-mailbox">
     <div className="sub-heading"><h2>{words.title}</h2>{dirty && <small role="status">{zh ? "有未保存的更改" : "Unsaved changes"}</small>}</div>
@@ -122,21 +124,21 @@ export function SubmissionMailbox() {
           <option value="">{zh ? "自定义 SMTP" : "Custom SMTP"}</option>
           {providers.map(p => <option key={p.domain} value={p.domain}>{p.label}</option>)}
         </select></label>
-        <label>{words.name}<input className="input" maxLength={128} value={form.fromName} onChange={e => edit("fromName",e.target.value)} /></label>
+        <label>{words.name}<input className="input" maxLength={128} value={form.fromName} onChange={e => edit({ fromName: e.target.value })} /></label>
       </fieldset>
       <fieldset disabled={loading || busy}>
-        <label>{words.host}<input className="input" required placeholder="smtp.example.com" value={form.host} onChange={e => { setAutomaticHost(false); edit("host",e.target.value); }} /></label>
+        <label>{words.host}<input className="input" required placeholder="smtp.example.com" value={form.host} onChange={e => { setAutomaticHost(false); edit({ host: e.target.value }); }} /></label>
         <label>{words.security}<select className="input" value={form.security} onChange={e => {
           const security = e.target.value as SubmissionMailboxSettings["security"];
           setAutomaticHost(false);
-          edit("security",security);
-          if (form.port === 465 || form.port === 587) edit("port",security === "tls" ? 465 : 587);
+          const port = form.port === 465 || form.port === 587 ? (security === "tls" ? 465 : 587) : form.port;
+          edit({ security, port });
         }}><option value="tls">TLS</option><option value="starttls">STARTTLS</option></select></label>
-        <label>{words.port}<input className="input" type="number" min={1} max={65535} required value={form.port || ""} onChange={e => { setAutomaticHost(false); edit("port",Number(e.target.value)); }} /></label>
-        <label>{words.login}<input className="input" required value={form.username} onChange={e => edit("username",e.target.value)} /></label>
+        <label>{words.port}<input className="input" type="number" min={1} max={65535} required value={form.port || ""} onChange={e => { setAutomaticHost(false); edit({ port: Number(e.target.value) }); }} /></label>
+        <label>{words.login}<input className="input" required value={form.username} onChange={e => edit({ username: e.target.value })} /></label>
         <label>{words.secret}<input className="input" type="password" required={!sameLogin} autoComplete="new-password"
           placeholder={sameLogin ? words.stored : undefined} value={password} onChange={e => { setPassword(e.target.value); setNotice(""); setRemoval(false); setConfirmSelf(false); }} /></label>
-        <label>{words.interval}<input className="input" type="number" min={0} max={300} required value={form.intervalSeconds} onChange={e => edit("intervalSeconds",Number(e.target.value))} /></label>
+        <label>{words.interval}<input className="input" type="number" min={0} max={300} required value={form.intervalSeconds} onChange={e => edit({ intervalSeconds: Number(e.target.value) })} /></label>
       </fieldset>
       <small>{guide}</small>
       <div className="sub-actions">

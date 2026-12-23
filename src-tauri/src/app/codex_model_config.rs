@@ -230,7 +230,7 @@ fn effort_preset(id: &str) -> Option<(&'static str, &'static [&'static str])> {
         .then_some(("medium", STANDARD))
 }
 
-fn model_metadata(slug: &str) -> serde_json::Value {
+pub(super) fn model_metadata(slug: &str) -> serde_json::Value {
     static OFFICIAL: LazyLock<serde_json::Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../data/codex-models-0.164.0.json"))
             .expect("versioned official model catalog must be valid JSON")

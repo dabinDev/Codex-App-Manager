@@ -8,16 +8,17 @@ import { useI18n } from "../../i18n";
 import { Icon } from "../../icons";
 import { acquireNavLock } from "../../navLock";
 import { imageStudioCopy } from "./imageStudioCopy";
-import { PromptCoverImage, StudioImagePreview, ZoomableStudioImage, type StudioResult } from "./StudioImagePreview";
-import { StudioPromptEditor, serializePrompt, type PromptPart, type StudioReference } from "./StudioPromptEditor";
+import { PromptCoverImage, StudioImagePreview, ZoomableStudioImage } from "./StudioImagePreview";
+import { StudioPromptEditor, serializePrompt, type StudioReference } from "./StudioPromptEditor";
+import {
+  addStudioResult, draftForSignIn, EMPTY_HISTORY, handOffStudioDraft, hasPrivateStudioSession,
+  rememberStudioSession, resumeStudioSession, type StudioDraft as Draft,
+} from "./studioSession";
 import "./imageStudio.css";
 
 const PAGE_SIZE = 50;
 type Copy = ReturnType<typeof imageStudioCopy>;
-type Draft = { prompt: PromptPart[]; selected: ImagePrompt | null; size: string; quality: string; references: StudioReference[] };
 const EMPTY_DRAFT: Draft = { prompt: [], selected: null, size: "1024x1024", quality: "auto", references: [] };
-// Only hand the draft across the explicit sign-in navigation. Dropped on return.
-let signInDraft: Draft | null = null;
 
 function attachReference(image: Omit<StudioReference, "id">): StudioReference {
   const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
@@ -163,7 +164,11 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   useEffect(() => () => covers.clear(), [covers]);
   const { lang } = useI18n();
   const copy = imageStudioCopy(lang);
-  const [draft, setDraft] = useState<Draft>(() => signInDraft ?? EMPTY_DRAFT);
+  const [draft, setDraft] = useState<Draft>(() => draftForSignIn() ?? EMPTY_DRAFT);
+  // Consume a sign-in handoff once, even if the subsequent key lookup fails.
+  useLayoutEffect(() => { handOffStudioDraft(null); }, []);
+  const [restoring, setRestoring] = useState(hasPrivateStudioSession);
+  const owner = useRef<string | null | undefined>(undefined);
   const [previous, setPrevious] = useState<Pick<Draft, "prompt" | "selected"> | null>(null);
   const [panel, setPanel] = useState<"library" | "prompt" | "preview">("prompt");
   const studio = useRef<HTMLElement>(null);
@@ -185,14 +190,21 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   const [modelChoice, setModelChoice] = useState<{ keyId: number; model: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<StudioResult | null>(null);
+  const [lastAttempt, setLastAttempt] = useState<"success" | "failed" | null>(null);
+  const [history, setHistory] = useState(EMPTY_HISTORY);
+  const result = history.images.find((image) => image.revision === history.selected) ?? null;
   const [reading, setReading] = useState(false);
-  const [referenceError, setReferenceError] = useState<keyof Copy | null>(null);
+  const referenceError = draft.referenceError;
+  const setReferenceError = useCallback((error: keyof Copy | null) => {
+    setDraft((current) => (current.referenceError ?? null) === error ? current : { ...current, referenceError: error });
+  }, []);
   const [dropUnavailable, setDropUnavailable] = useState(false);
   const readVersion = useRef(0);
   const readQueue = useRef(Promise.resolve());
   const pendingReads = useRef(0);
   const currentReferences = useRef(draft.references);
+  const hasDraft = useRef(false);
+  useLayoutEffect(() => { hasDraft.current = draft !== EMPTY_DRAFT; }, [draft]);
   const submitting = useRef(false);
   const editor = useRef<HTMLElement>(null);
   const searchLibrary = useRef<HTMLInputElement>(null);
@@ -215,7 +227,45 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       editor.current?.focus();
     }
   }, [draft.references]);
-  useEffect(() => { signInDraft = null; }, []);
+  const cancelReads = useCallback(() => {
+    readVersion.current++;
+    pendingReads.current = 0;
+  }, []);
+  const bindAccount = useCallback((next: string | null) => {
+    if (owner.current === next) return;
+    const saved = resumeStudioSession(next);
+    if (saved || owner.current !== undefined) {
+      // An edit made while offline or signed out takes priority over an older draft.
+      const keepDraft = !owner.current && (hasDraft.current || pendingReads.current > 0);
+      if (!keepDraft) {
+        const restored = saved?.draft ?? EMPTY_DRAFT;
+        cancelReads();
+        setReading(false);
+        currentReferences.current = restored.references;
+        setDraft(restored);
+        setPrevious(null);
+      }
+      setHistory(saved?.history ?? EMPTY_HISTORY);
+      // Restore a warning about the old preview, but never announce an old success.
+      setLastAttempt(saved?.lastFailure ? "failed" : null);
+      setKeyId(saved?.keyId ?? null);
+      setModelChoice(saved?.modelChoice ?? null);
+      setCatalog(null);
+      setError(saved?.lastFailure?.code ?? null);
+    }
+    owner.current = next;
+    setRestoring(false);
+  }, [cancelReads]);
+  useLayoutEffect(() => {
+    if (owner.current && !restoring) {
+      rememberStudioSession(owner.current, {
+        // Navigation cancels in-flight reads. Never enable generation with a silently omitted image.
+        draft: reading && !referenceError ? { ...draft, referenceError: "unreadableReference" } : draft,
+        history, keyId, modelChoice,
+        lastFailure: lastAttempt === "failed" ? { code: error } : null,
+      });
+    }
+  }, [account, restoring, draft, reading, referenceError, history, keyId, modelChoice, lastAttempt, error]);
   const loadReferences = useCallback((read: () => Promise<Omit<StudioReference, "id">[]>) => {
     if (submitting.current) return;
     const version = readVersion.current;
@@ -241,17 +291,17 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
         if (version === readVersion.current) setReading(--pendingReads.current > 0);
       }
     });
-  }, []);
+  }, [setReferenceError]);
   useEffect(() => {
+    if (restoring) return;
     let active = true;
-    const version = ++readVersion.current;
     let unlisten: (() => void) | undefined;
     void onDroppedImages((read) => { if (active) loadReferences(read); }).then(
       (stop) => { if (active) unlisten = stop; else stop(); },
       () => { if (active) setDropUnavailable(true); },
     );
-    return () => { active = false; readVersion.current = version + 1; pendingReads.current = 0; unlisten?.(); };
-  }, [loadReferences]);
+    return () => { active = false; cancelReads(); unlisten?.(); };
+  }, [cancelReads, loadReferences, restoring]);
   const selectFiles = (files: File[]) => {
     if (!files.length) return;
     loadReferences(async () => {
@@ -309,20 +359,26 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
       try {
         const session = await managerApi.apiConfigSession();
         if (!active) return;
-        if (!session.authenticated) { setAccount({ state: "signedOut" }); return; }
+        if (!session.authenticated) { bindAccount(null); setAccount({ state: "signedOut" }); return; }
         const data = await managerApi.imageStudioKeys();
         if (!active) return;
-        if (data.stale) { setAccount({ state: "stale" }); return; }
+        if (data.stale) { setRestoring(false); setAccount({ state: "stale" }); return; }
+        // A cached access token alone does not confirm the session.
+        bindAccount(session.email?.trim().toLowerCase() || null);
         const keys = data.items.filter((k) => k.isGptGroup === true && k.status === "active" && k.actionable);
         setAccount({ state: "ready", keys, groupsIncomplete: data.imageGroupsIncomplete === true });
         setKeyId((old) => keys.some((k) => k.id === old) ? old : keys[0]?.id ?? null);
       } catch (cause) {
-        if (active) setAccount({ state: errorCode(cause) === "orange_signed_out" ? "signedOut" : "keysError" });
+        if (!active) return;
+        const signedOut = errorCode(cause) === "orange_signed_out";
+        if (signedOut) bindAccount(null);
+        setRestoring(false);
+        setAccount({ state: signedOut ? "signedOut" : "keysError" });
       }
     };
     void load();
     return () => { active = false; };
-  }, [revision]);
+  }, [revision, bindAccount]);
   const selectedKey = account.state === "ready" ? account.keys.find((key) => key.id === keyId) : undefined;
   useEffect(() => {
     if (!selectedKey) return;
@@ -332,12 +388,12 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
     }, (cause) => {
       if (!active) return;
       const code = errorCode(cause);
-      if (code === "orange_signed_out") setAccount({ state: "signedOut" });
+      if (code === "orange_signed_out") { bindAccount(null); setAccount({ state: "signedOut" }); }
       else if (code === "orange_key_unavailable") setAccount({ state: "stale" });
       else setCatalog({ key: selectedKey, error: true });
     });
     return () => { active = false; };
-  }, [selectedKey, catalogRevision]);
+  }, [selectedKey, catalogRevision, bindAccount]);
   const currentCatalog = catalog?.key === selectedKey ? catalog : null;
   const models = currentCatalog && "models" in currentCatalog ? currentCatalog.models : [];
   let model = models.find((id) => id === "gpt-image-2") ?? models[0];
@@ -375,15 +431,24 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
         keyId: selectedKey.id, model, prompt, size: draft.size, quality: draft.quality,
         ...(draft.references.length > 0 && { referenceImages: draft.references.map((reference) => reference.dataUrl) }),
       });
-      setResult((previous) => ({
+      setHistory((previous) => addStudioResult(previous, {
         dataUrl: image.dataUrl, template: draft.selected, references: draft.references,
-        revision: (previous?.revision ?? 0) + 1,
       }));
+      setLastAttempt("success");
     } catch (cause) {
       const code = errorCode(cause) ?? "unknown";
+      setLastAttempt("failed");
       setPanel("prompt");
       setError(code);
-      if (code === "orange_signed_out") setAccount({ state: "signedOut" });
+      if (code === "orange_signed_out") {
+        // Unbind before rendering the sign-in page, retaining the failed attempt
+        // for the same account without showing a stale sign-in error on return.
+        if (owner.current) rememberStudioSession(owner.current, {
+          draft, history, keyId, modelChoice, lastFailure: { code: null },
+        });
+        bindAccount(null);
+        setAccount({ state: "signedOut" });
+      }
       if (code === "orange_key_unavailable") setAccount({ state: "stale" });
       if (code === "orange_model_unavailable") {
         setCatalog(null);
@@ -405,6 +470,11 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
   else if (models.length === 0) accountMessage = copy.unsupported;
   const busyLabel = draft.references.length ? copy.editing : copy.generating;
   const actionLabel = draft.references.length ? copy.edit : copy.generate;
+  if (restoring) return (
+    <section ref={studio} className="image-studio" aria-label={copy.title}>
+      <p role="status">{accountMessage}</p>
+    </section>
+  );
   return (
     <section ref={studio} className="image-studio" data-panel={panel} aria-label={copy.title}
       onPasteCapture={(event) => {
@@ -536,7 +606,7 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
               </>
             )}
             {account.state === "signedOut" && onOpenConfig ? (
-              <button type="button" className="mini-action" disabled={reading} onClick={() => { signInDraft = draft; onOpenConfig(); }}>{copy.openConfig}</button>
+              <button type="button" className="mini-action" disabled={reading} onClick={() => { handOffStudioDraft(draft); onOpenConfig(); }}>{copy.openConfig}</button>
             ) : account.state !== "checking" && (
               <button type="button" className="studio-icon" disabled={busy} aria-label={copy.refresh} title={copy.refresh}
                 onClick={refresh}><Icon name="refresh" /></button>
@@ -554,10 +624,12 @@ export function ImageStudio({ onOpenConfig }: { onOpenConfig?: () => void }) {
           <button className="btn primary" type="submit" disabled={!canGenerate}>
             <Icon name={busy ? "loader" : "palette"} />{busy ? busyLabel : error ? copy.retryGeneration : actionLabel}
           </button>
-          <span className="studio-sr" role="status">{!busy && result ? copy.generated : ""}</span>
+          <span className="studio-sr" role="status">{!busy && lastAttempt === "success" ? copy.generated : ""}</span>
           </div>
         </form>
         <StudioImagePreview covers={covers} selected={draft.selected} references={draft.references} size={draft.size} result={result} copy={copy}
+          history={history.images} showPrevious={lastAttempt === "failed"}
+          onSelectResult={(selected) => setHistory((current) => ({ ...current, selected }))}
           onChoose={() => filePicker.current?.click()} onBrowse={() => focusPanel("library")}
           pendingLabel={busy ? busyLabel : null} editDisabled={busy || reading} onEdit={editResult} />
       </div>

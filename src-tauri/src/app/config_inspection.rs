@@ -44,7 +44,19 @@ pub struct InspectedProcess {
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CodexChecks {
+    pub catalog: CheckState,
+    pub effort: Option<CheckState>,
+    pub plan_effort: Option<CheckState>,
+    pub current_effort: Option<String>,
+    pub supported_efforts: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InspectionReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_checks: Option<CodexChecks>,
     pub files: Vec<InspectedFile>,
     pub models: Vec<String>,
     pub model_state: CheckState,

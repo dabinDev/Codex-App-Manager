@@ -77,6 +77,30 @@ it("filters by accepted date for the same title and keeps removals local until c
   expect(fx.onConfirm).not.toHaveBeenCalled();
 });
 
+it("omits unresolved deliveries from page and all-page selection and the unsent filter, but allows deliberate selection", async () => {
+  const user = userEvent.setup();
+  const deliveries = ["uncertain", "queued", "sending", "paused"].map((status, i) => ({
+    id: i + 1, batchId: "previous", draftId: 12, title: " 海岸 ", subject: "", recipientName: "",
+    recipientEmail: "EDITOR" + (i === 3 ? 41 : i + 1) + "@example.test", status,
+    createdAt: Date.now() / 1000 - 86400, detail: "", nextDate: "", note: "",
+  }));
+  const fx = open({ editors: Array.from({ length: 42 }, (_, i) => makeEditor(i + 1)), deliveries });
+  expect(screen.getByText(/结果待核实/)).toBeVisible();
+  expect(screen.getByText(/待投递/)).toBeVisible();
+  expect(screen.getByText(/投递中/)).toBeVisible();
+  await user.click(screen.getByRole("button", {name: "选本页可直投 (37)"}));
+  expect(screen.getByRole("checkbox", {name: /编辑1 ·/})).not.toBeChecked();
+  await user.click(screen.getByRole("button", {name: "选中全部匹配的可直投编辑 (1)"}));
+  await user.click(screen.getByLabelText("本稿近 30 天未投"));
+  expect(screen.getByText("匹配编辑 · 38")).toBeVisible();
+  expect(screen.queryByRole("checkbox", {name: /编辑1 ·/})).toBeNull();
+  await user.click(screen.getByLabelText("本稿近 30 天未投"));
+  await user.click(screen.getByRole("checkbox", {name: /编辑1 ·/}));
+  await user.click(screen.getByRole("button", {name: "确认收件人 (39)"}));
+  const [ids] = fx.onConfirm.mock.calls[0];
+  expect(ids).toEqual([...Array.from({length: 37}, (_, i) => i + 4), 42, 1]);
+});
+
 it("lets the author fix previous selections that now have intake restrictions", async () => {
   const user = userEvent.setup();
   const fx = open({selectedIds:[2,3]});

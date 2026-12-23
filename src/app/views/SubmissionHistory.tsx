@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { submissionApi, type SubmissionDelivery } from "../../services/submission";
 import { submissionBatches, type SubmissionSnapshot } from "../../services/submissionBatches";
+import type { RecipientWarning } from "../../services/submissionWarnings";
 import { useI18n } from "../i18n";
 import "./submissionRecords.css";
 
@@ -22,6 +23,12 @@ function labels(t: Translate): Record<string, string> {
   return { sent: t("服务器已受理", "Accepted by server"), failed: t("投递失败", "Failed"),
     queued: t("待投递", "Queued"), sending: t("投递中", "Sending"), paused: t("已暂停", "Paused"),
     uncertain: t("结果待核实", "Unconfirmed"), cancelled: t("已取消", "Cancelled") };
+}
+
+export function PendingDeliveryNotice({ pending }: Pick<RecipientWarning, "pending">) {
+  const zh = useI18n().lang.startsWith("zh");
+  const status = labels((cn, en) => zh ? cn : en);
+  return <strong>{zh ? "同稿投递 · " : "Same title · "}{pending.map(key => status[key]).join(zh ? "、" : ", ")}</strong>;
 }
 
 function FollowUp({ row, refresh, t }: { row: SubmissionDelivery; refresh: Actions["onRefresh"]; t: Translate }) {

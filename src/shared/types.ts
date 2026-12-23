@@ -446,6 +446,13 @@ export interface ImagePromptPage {
 export type CheckState = "match" | "mismatch" | "missing" | "invalid" | "unreadable" | "locked" | "unverified" | "present";
 
 export interface InspectionReport {
+  codexChecks?: {
+    catalog: CheckState;
+    effort: CheckState | null;
+    planEffort: CheckState | null;
+    currentEffort: string | null;
+    supportedEfforts: string[];
+  };
   files: { path: string; state: CheckState }[];
   models: string[];
   modelState: CheckState;
@@ -528,6 +535,9 @@ export interface TraeCodeImportReport {
   removedCount: number;
   addedModels: string[];
   failedModels: TraeCodeImportFailure[];
+  missingModels?: string[];
+  unverifiedModels?: string[];
+  skippedModels?: string[];
   restarted: boolean;
   errorCode: string | null;
 }

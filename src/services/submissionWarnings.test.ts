@@ -16,8 +16,19 @@ describe("submission preview history", () => {
   it("uses the latest actual acceptance time and supports records predating acceptance timestamps", () => {
     expect(check([record, { ...record, createdAt: now - 30 * day }, { ...record, acceptedAt: now - day },
       { ...record, status: "uncertain", createdAt: now }, { ...record, title: "Other book", acceptedAt: now }]))
-      .toEqual([{ id: 1, email: targets[0][1], lastSubmission: now - day, invalidCount: 0, blocked: false }]);
+      .toEqual([{ id: 1, email: targets[0][1], lastSubmission: now - day, pending: ["uncertain"], invalidCount: 0, blocked: false }]);
     expect(check([record])).toEqual([]);
+  });
+  it("flags outstanding deliveries until resolved and distinguishes other titles, recipients and failed attempts", () => {
+    const history = ["queued", "sending", "paused", "uncertain", "queued"].map((status, id) => ({
+      ...record, id, status, recipientEmail: " EDITOR@example.test ",
+    }));
+    expect(check(history)).toEqual([expect.objectContaining({
+      id: 1, lastSubmission: null, pending: ["queued", "sending", "paused", "uncertain"],
+    })]);
+    expect(check([{...record, status: "cancelled"}, {...record, status: "failed"},
+      {...record, status: "uncertain", recipientEmail: "unknown@example.test"},
+      {...record, status: "paused", title: "other title"}])).toEqual([]);
   });
   it("only reports repeated invalid addresses or a confirmed block of this sender", () => {
     const invalid = { ...record, status: "failed", errorKind: "recipient_invalid" };

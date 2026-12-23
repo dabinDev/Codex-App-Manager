@@ -11,7 +11,7 @@ use crate::app::traecode_cdp::{CdpTransport, TraeCodeError};
 pub struct TraeCodeModelRecord {
     pub id: String,
     pub model_id: String,
-    pub display_name: String,
+    pub display_name: Option<String>,
     pub personal_custom: bool,
 }
 
@@ -48,6 +48,9 @@ pub struct TraeCodeImportReport {
     pub removed_count: usize,
     pub added_models: Vec<String>,
     pub failed_models: Vec<TraeCodeImportFailure>,
+    pub missing_models: Vec<String>,
+    pub unverified_models: Vec<String>,
+    pub skipped_models: Vec<String>,
     pub restarted: bool,
     pub error_code: Option<String>,
 }
@@ -161,11 +164,10 @@ const DISPLAY_NAME_MAX_UTF16: usize = 32;
 const TRAECODE_CUSTOM_MODEL_PREFIX: &str = "custom_openai_compatible//";
 const TRAECODE_SOLO_LITE_ACCESS_TYPE: u8 = 1;
 
-fn normalized_custom_model_id(model_id: &str) -> String {
+fn normalized_custom_model_id(model_id: &str) -> &str {
     model_id
         .strip_prefix(TRAECODE_CUSTOM_MODEL_PREFIX)
         .unwrap_or(model_id)
-        .to_owned()
 }
 
 fn truncate_utf16(value: &str, max_units: usize) -> String {
@@ -260,14 +262,14 @@ fn parse_model_records(value: Value) -> Result<Vec<TraeCodeModelRecord>, TraeCod
                     .filter(|id| !id.trim().is_empty())
                     .or_else(|| (!personal_custom).then(|| model_id.clone()))
                     .ok_or(TraeCodeError::ModelCacheInvalid)?;
+                let display_name = match model.get("display_name") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(name)) => Some(name.clone()),
+                    _ => return Err(TraeCodeError::ModelCacheInvalid),
+                };
                 if !seen.insert(id.clone()) {
                     continue;
                 }
-                let display_name = model
-                    .get("display_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&model_id)
-                    .to_owned();
                 records.push(TraeCodeModelRecord {
                     id,
                     model_id,
@@ -283,10 +285,12 @@ fn parse_model_records(value: Value) -> Result<Vec<TraeCodeModelRecord>, TraeCod
             || record.model_id.trim().is_empty()
             || record.id.len() > 512
             || record.model_id.len() > 1024
-            || record.display_name.len() > 1024
+            || record
+                .display_name
+                .as_deref()
+                .is_some_and(|name| name.len() > 1024 || name.chars().any(char::is_control))
             || record.id.chars().any(char::is_control)
             || record.model_id.chars().any(char::is_control)
-            || record.display_name.chars().any(char::is_control)
     }) {
         return Err(TraeCodeError::ModelCacheInvalid);
     }
@@ -310,81 +314,240 @@ pub(crate) fn traecode_base_url(base_url: &str) -> String {
     format!("{base}/v1/chat/completions")
 }
 
+fn personal_matches<'a>(
+    records: &'a [TraeCodeModelRecord],
+    model: &TraeCodeCustomModel,
+) -> Vec<&'a TraeCodeModelRecord> {
+    let name = normalized_custom_model_id(&model.model_id);
+    records
+        .iter()
+        .filter(|record| {
+            record.personal_custom && normalized_custom_model_id(&record.model_id) == name
+        })
+        .collect()
+}
+
+async fn read_after_change(
+    transport: &impl TraeCodeModelTransport,
+) -> Result<Vec<TraeCodeModelRecord>, TraeCodeError> {
+    transport.refresh_model_store().await?;
+    transport.model_list_from_cache().await
+}
+
+struct BatchStep<'a> {
+    models: &'a [TraeCodeCustomModel],
+    index: usize,
+    initial: &'a [TraeCodeModelRecord],
+    before: &'a [TraeCodeModelRecord],
+}
+
+// Keep both sides of the active row stable. Earlier selections must still
+// match their verified additions. Later selections must still be the original
+// replacement targets (or still absent), never a newly discovered row.
+fn recheck_others(
+    step: &BatchStep<'_>,
+    snapshot: Option<&[TraeCodeModelRecord]>,
+    report: &mut TraeCodeImportReport,
+) {
+    for (index, model) in step.models.iter().enumerate() {
+        if index == step.index {
+            continue;
+        }
+        let pending = index > step.index;
+        let expected = personal_matches(if pending { step.initial } else { step.before }, model);
+        let rows = snapshot.map(|records| personal_matches(records, model));
+        match (expected.as_slice(), rows.as_deref()) {
+            ([], Some([]) | None) if pending => continue,
+            ([prior], Some([row]))
+                if prior.id == row.id
+                    && if pending {
+                        prior.display_name == row.display_name
+                    } else {
+                        row.display_name
+                            .as_deref()
+                            .is_none_or(|name| name == model.display_name)
+                    } =>
+            {
+                continue
+            }
+            ([_], Some([])) => report.missing_models.push(model.model_id.clone()),
+            _ => report.unverified_models.push(model.model_id.clone()),
+        }
+        report.added_models.retain(|id| id != &model.model_id);
+        report.failed_models.push(TraeCodeImportFailure {
+            model_id: model.model_id.clone(),
+            error_code: TraeCodeError::VerifyFailed.code().into(),
+        });
+    }
+}
+
+async fn install_one(
+    transport: &impl TraeCodeModelTransport,
+    step: &BatchStep<'_>,
+    report: &mut TraeCodeImportReport,
+) -> Result<Vec<TraeCodeModelRecord>, TraeCodeError> {
+    let model = &step.models[step.index];
+    let before = step.before;
+    let existing = personal_matches(before, model);
+    if existing.len() > 1 {
+        return Err(TraeCodeError::ModelConflict);
+    }
+    let old = existing.first().copied();
+
+    // The cache contains no restorable credentials. Never delete first or replay
+    // a failed mutation. TRAE versions rejecting duplicate IDs keep the old row.
+    let add = transport.add_custom_model(model).await;
+    let after = read_after_change(transport).await;
+    recheck_others(step, after.as_deref().ok(), report);
+    let after = after.map_err(|error| {
+        report.unverified_models.push(model.model_id.clone());
+        add.clone().err().unwrap_or(error)
+    })?;
+    let matching = personal_matches(&after, model);
+    if let Err(error) = add {
+        if old.is_some() && matching.is_empty() {
+            report.missing_models.push(model.model_id.clone());
+        } else if matching != existing || error != TraeCodeError::AddFailed {
+            report.unverified_models.push(model.model_id.clone());
+        }
+        return Err(error);
+    }
+
+    // Require one new personal record with the requested name, never an old
+    // cache hit, a managed record or an unrelated model using a recycled ID.
+    let fresh = matching
+        .iter()
+        .copied()
+        .filter(|record| !before.iter().any(|prior| prior.id == record.id))
+        .collect::<Vec<_>>();
+    let old_present = old.filter(|previous| matching.contains(previous));
+    // The label may be omitted. Reconstructing it from the ID loses truncation
+    // and collision suffixes. Always reject an explicit label mismatch.
+    let label_matches = |row: &TraeCodeModelRecord| {
+        row.display_name
+            .as_deref()
+            .is_none_or(|name| name == model.display_name)
+    };
+    if fresh.len() != 1
+        || !label_matches(fresh[0])
+        || matching.len() != 1 + usize::from(old_present.is_some())
+    {
+        if old.is_some() && matching.is_empty() {
+            report.missing_models.push(model.model_id.clone());
+        } else {
+            report.unverified_models.push(model.model_id.clone());
+        }
+        return Err(TraeCodeError::VerifyFailed);
+    }
+    let Some(old) = old_present else {
+        return Ok(after);
+    };
+    if !report.failed_models.is_empty() {
+        // Another row drifted. Keep both old and new and stop all mutations.
+        report.unverified_models.push(model.model_id.clone());
+        return Err(TraeCodeError::VerifyFailed);
+    }
+
+    // Only now is it safe to retire the previous row. Even on a timeout the
+    // service might have applied the deletion, so inspect the resulting state.
+    let delete = transport.delete_custom_model(old).await;
+    let final_rows = read_after_change(transport).await;
+    recheck_others(step, final_rows.as_deref().ok(), report);
+    let final_rows = final_rows.map_err(|error| {
+        report.unverified_models.push(model.model_id.clone());
+        delete.clone().err().unwrap_or(error)
+    })?;
+    let remaining = personal_matches(&final_rows, model);
+    let old_removed = !final_rows.iter().any(|record| record.id == old.id);
+    if old_removed {
+        report.removed_count += 1;
+    }
+    if !old_removed
+        || remaining.len() != 1
+        || remaining[0].id != fresh[0].id
+        || !label_matches(remaining[0])
+    {
+        if remaining.is_empty() {
+            report.missing_models.push(model.model_id.clone());
+        } else {
+            report.unverified_models.push(model.model_id.clone());
+        }
+        return Err(delete.err().unwrap_or(TraeCodeError::VerifyFailed));
+    }
+    // A lost acknowledgement is resolved only by the verified final state.
+    Ok(final_rows)
+}
+
 pub(crate) async fn import_traecode_models<T: TraeCodeModelTransport>(
     transport: &T,
     request: TraeCodeImportRequest,
 ) -> Result<TraeCodeImportReport, TraeCodeError> {
     let models = build_custom_models(&request.models);
-    let selected_model_ids = models
+    let mut selected = HashSet::new();
+    if models
         .iter()
-        .map(|model| normalized_custom_model_id(model.model_id.as_str()))
-        .collect::<HashSet<_>>();
-
-    let existing = transport.model_list_from_cache().await?;
-    let mut removed_count = 0;
-    for model in existing.iter().filter(|model| {
-        model.personal_custom
-            && selected_model_ids.contains(&normalized_custom_model_id(model.model_id.as_str()))
-    }) {
-        match transport.delete_custom_model(model).await {
-            Ok(()) => removed_count += 1,
-            Err(error) => {
-                if removed_count > 0 {
-                    let _ = transport.refresh_model_store().await;
+        .any(|m| !selected.insert(normalized_custom_model_id(&m.model_id)))
+    {
+        return Err(TraeCodeError::ModelConflict);
+    }
+    let initial = transport.model_list_from_cache().await?;
+    if models
+        .iter()
+        .any(|model| personal_matches(&initial, model).len() > 1)
+    {
+        return Err(TraeCodeError::ModelConflict);
+    }
+    let mut report = TraeCodeImportReport {
+        outcome: TraeCodeImportOutcome::Committed,
+        removed_count: 0,
+        added_models: Vec::new(),
+        failed_models: Vec::new(),
+        missing_models: Vec::new(),
+        unverified_models: Vec::new(),
+        skipped_models: Vec::new(),
+        restarted: request.restarted,
+        error_code: None,
+    };
+    let mut current = initial.clone();
+    for (index, model) in models.iter().enumerate() {
+        let step = BatchStep {
+            models: &models,
+            index,
+            initial: &initial,
+            before: &current,
+        };
+        match install_one(transport, &step, &mut report).await {
+            Ok(records) => {
+                current = records;
+                report.added_models.push(model.model_id.clone());
+                if report.failed_models.is_empty() {
+                    continue;
                 }
-                let error_code = error.code().to_owned();
-                return Ok(TraeCodeImportReport {
-                    outcome: if removed_count == 0 {
-                        TraeCodeImportOutcome::FailedBeforeMutation
-                    } else {
-                        TraeCodeImportOutcome::Partial
-                    },
-                    removed_count,
-                    added_models: Vec::new(),
-                    failed_models: vec![TraeCodeImportFailure {
-                        model_id: model.model_id.clone(),
-                        error_code: error_code.clone(),
-                    }],
-                    restarted: request.restarted,
-                    error_code: Some(error_code),
+                report.error_code = Some(TraeCodeError::VerifyFailed.code().into());
+            }
+            Err(error) => {
+                report.failed_models.push(TraeCodeImportFailure {
+                    model_id: model.model_id.clone(),
+                    error_code: error.code().into(),
                 });
+                report.error_code = Some(error.code().into());
             }
         }
-    }
-
-    let mut added_models = Vec::with_capacity(models.len());
-    let mut failed_models = Vec::new();
-    for model in &models {
-        match transport.add_custom_model(model).await {
-            Ok(()) => added_models.push(model.model_id.clone()),
-            Err(error) => failed_models.push(TraeCodeImportFailure {
-                model_id: model.model_id.clone(),
-                error_code: error.code().to_owned(),
-            }),
-        }
-    }
-    let refresh_error = transport.refresh_model_store().await.err();
-    let error_code = refresh_error
-        .as_ref()
-        .map(|error| error.code().to_owned())
-        .or_else(|| {
-            failed_models
-                .first()
-                .map(|failure| failure.error_code.clone())
-        });
-
-    Ok(TraeCodeImportReport {
-        outcome: if failed_models.is_empty() && refresh_error.is_none() {
-            TraeCodeImportOutcome::Committed
+        report.outcome = if report.added_models.is_empty()
+            && report.missing_models.is_empty()
+            && report.unverified_models.is_empty()
+            && report.removed_count == 0
+        {
+            TraeCodeImportOutcome::FailedBeforeMutation
         } else {
             TraeCodeImportOutcome::Partial
-        },
-        removed_count,
-        added_models,
-        failed_models,
-        restarted: request.restarted,
-        error_code,
-    })
+        };
+        report
+            .skipped_models
+            .extend(request.models[index + 1..].iter().cloned());
+        break;
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -397,6 +560,7 @@ mod tests {
         models: Vec<TraeCodeModelRecord>,
         operations: Vec<String>,
         delete_failure: Option<String>,
+        lose_delete_reply: bool,
         add_failure: Option<String>,
         refresh_failure: bool,
     }
@@ -415,12 +579,13 @@ mod tests {
                         .map(|(index, model)| TraeCodeModelRecord {
                             id: format!("custom-{index}"),
                             model_id: model.to_owned(),
-                            display_name: model.to_owned(),
+                            display_name: Some(model.to_owned()),
                             personal_custom: true,
                         })
                         .collect(),
                     operations: Vec::new(),
                     delete_failure: None,
+                    lose_delete_reply: false,
                     add_failure: None,
                     refresh_failure: false,
                 }),
@@ -431,7 +596,7 @@ mod tests {
             self.state.lock().unwrap().models.push(TraeCodeModelRecord {
                 id: format!("builtin-{model}"),
                 model_id: model.to_owned(),
-                display_name: model.to_owned(),
+                display_name: Some(model.to_owned()),
                 personal_custom: false,
             });
             self
@@ -495,6 +660,9 @@ mod tests {
                 return Err(TraeCodeError::DeleteFailed);
             }
             state.models.retain(|candidate| candidate.id != model.id);
+            if state.lose_delete_reply {
+                return Err(TraeCodeError::CdpTimeout);
+            }
             Ok(())
         }
 
@@ -507,7 +675,7 @@ mod tests {
             state.models.push(TraeCodeModelRecord {
                 id: format!("added-{}", model.model_id),
                 model_id: model.model_id.clone(),
-                display_name: model.display_name.clone(),
+                display_name: Some(model.display_name.clone()),
                 personal_custom: true,
             });
             Ok(())
@@ -550,7 +718,15 @@ mod tests {
         );
         assert_eq!(
             transport.operations(),
-            vec!["list", "add:new-a", "add:new-b", "refresh"]
+            vec![
+                "list",
+                "add:new-a",
+                "refresh",
+                "list",
+                "add:new-b",
+                "refresh",
+                "list"
+            ]
         );
     }
 
@@ -574,7 +750,15 @@ mod tests {
         );
         assert_eq!(
             transport.operations(),
-            vec!["list", "add:new-a", "add:new-b", "refresh",]
+            vec![
+                "list",
+                "add:new-a",
+                "refresh",
+                "list",
+                "add:new-b",
+                "refresh",
+                "list"
+            ]
         );
     }
 
@@ -606,26 +790,52 @@ mod tests {
             transport.operations(),
             vec![
                 "list",
-                "delete:custom_openai_compatible//grok-3",
                 "add:grok-3",
                 "refresh",
+                "list",
+                "delete:custom_openai_compatible//grok-3",
+                "refresh",
+                "list",
             ]
         );
     }
 
     #[tokio::test]
-    async fn deletion_failure_stops_before_additions_and_reports_prior_mutation() {
+    async fn rejected_replacement_never_deletes_the_old_or_touches_later_models() {
+        let transport =
+            RecordingTraeCode::with_custom_models(["old-a", "old-b"]).failing_add("old-a");
+        let report = import_traecode_models(&transport, request(["old-a", "old-b"]))
+            .await
+            .unwrap();
+        assert_eq!(transport.persisted_custom_models(), ["old-a", "old-b"]);
+        assert_eq!(
+            transport.operations(),
+            ["list", "add:old-a", "refresh", "list"]
+        );
+        assert!(report.added_models.is_empty());
+        assert_eq!(report.outcome, TraeCodeImportOutcome::FailedBeforeMutation);
+        assert_eq!(report.error_code.as_deref(), Some("traecode_add_failed"));
+        assert_eq!(report.skipped_models, ["old-b"]);
+        assert!(report.unverified_models.is_empty());
+        assert!(report.missing_models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn deletion_failure_keeps_the_verified_first_model_and_stops_before_next() {
         let transport = RecordingTraeCode::with_custom_models(["old-a", "old-b"])
             .with_builtin_model("builtin-model")
             .failing_delete("old-b");
 
-        let report = import_traecode_models(&transport, request(["old-a", "old-b"]))
+        let report = import_traecode_models(&transport, request(["old-a", "old-b", "old-c"]))
             .await
             .unwrap();
 
         assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
         assert_eq!(report.removed_count, 1);
-        assert!(report.added_models.is_empty());
+        assert_eq!(report.added_models, ["old-a"]);
+        assert_eq!(report.skipped_models, ["old-c"]);
+        assert_eq!(report.unverified_models, ["old-b"]);
+        assert!(report.missing_models.is_empty());
         assert_eq!(
             report.failed_models,
             vec![TraeCodeImportFailure {
@@ -634,15 +844,32 @@ mod tests {
             }]
         );
         assert_eq!(report.error_code.as_deref(), Some("traecode_delete_failed"));
-        assert_eq!(transport.persisted_models(), vec!["old-b", "builtin-model"]);
+        assert_eq!(
+            transport.persisted_models(),
+            vec!["old-b", "builtin-model", "old-a", "old-b"]
+        );
         assert_eq!(
             transport.operations(),
-            vec!["list", "delete:old-a", "delete:old-b", "refresh",]
+            vec![
+                "list",
+                "add:old-a",
+                "refresh",
+                "list",
+                "delete:old-a",
+                "refresh",
+                "list",
+                "add:old-b",
+                "refresh",
+                "list",
+                "delete:old-b",
+                "refresh",
+                "list"
+            ]
         );
     }
 
     #[tokio::test]
-    async fn addition_failure_does_not_skip_later_models_and_returns_partial_report() {
+    async fn addition_failure_skips_later_models_and_returns_partial_report() {
         let transport = RecordingTraeCode::with_custom_models(["old-a"]).failing_add("new-b");
 
         let report = import_traecode_models(&transport, request(["new-a", "new-b", "new-c"]))
@@ -651,7 +878,8 @@ mod tests {
 
         assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
         assert_eq!(report.removed_count, 0);
-        assert_eq!(report.added_models, vec!["new-a", "new-c"]);
+        assert_eq!(report.added_models, vec!["new-a"]);
+        assert_eq!(report.skipped_models, ["new-c"]);
         assert_eq!(
             report.failed_models,
             vec![TraeCodeImportFailure {
@@ -660,13 +888,18 @@ mod tests {
             }]
         );
         assert_eq!(report.error_code.as_deref(), Some("traecode_add_failed"));
-        assert_eq!(
-            transport.persisted_custom_models(),
-            vec!["old-a", "new-a", "new-c"]
-        );
+        assert_eq!(transport.persisted_custom_models(), vec!["old-a", "new-a"]);
         assert_eq!(
             transport.operations(),
-            vec!["list", "add:new-a", "add:new-b", "add:new-c", "refresh",]
+            vec![
+                "list",
+                "add:new-a",
+                "refresh",
+                "list",
+                "add:new-b",
+                "refresh",
+                "list"
+            ]
         );
     }
 
@@ -731,18 +964,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
-        assert_eq!(report.removed_count, 1);
-        assert_eq!(report.added_models, vec!["old-a"]);
-        assert!(report.failed_models.is_empty());
+        assert_eq!(report.removed_count, 0);
+        assert!(report.added_models.is_empty());
+        assert_eq!(report.unverified_models, ["old-a"]);
+        assert_eq!(report.failed_models[0].model_id, "old-a");
         assert_eq!(
             report.error_code.as_deref(),
             Some("traecode_refresh_failed")
         );
-        assert_eq!(transport.persisted_custom_models(), vec!["old-a"]);
-        assert_eq!(
-            transport.operations(),
-            vec!["list", "delete:old-a", "add:old-a", "refresh"]
-        );
+        assert_eq!(transport.persisted_custom_models(), vec!["old-a", "old-a"]);
+        assert_eq!(transport.operations(), vec!["list", "add:old-a", "refresh"]);
     }
 
     #[test]
@@ -793,13 +1024,13 @@ mod tests {
                 TraeCodeModelRecord {
                     id: "custom-42".into(),
                     model_id: "custom_openai_compatible//old-a".into(),
-                    display_name: "Old A".into(),
+                    display_name: Some("Old A".into()),
                     personal_custom: true,
                 },
                 TraeCodeModelRecord {
                     id: "builtin-a".into(),
                     model_id: "builtin-a".into(),
-                    display_name: "Built in".into(),
+                    display_name: Some("Built in".into()),
                     personal_custom: false,
                 },
             ]
@@ -842,13 +1073,13 @@ mod tests {
                 TraeCodeModelRecord {
                     id: "custom-42".into(),
                     model_id: "custom_openai_compatible//old-a".into(),
-                    display_name: "Old A".into(),
+                    display_name: Some("Old A".into()),
                     personal_custom: true,
                 },
                 TraeCodeModelRecord {
                     id: "builtin-a".into(),
                     model_id: "builtin-a".into(),
-                    display_name: "Built in".into(),
+                    display_name: Some("Built in".into()),
                     personal_custom: false,
                 },
             ]
@@ -915,15 +1146,331 @@ mod tests {
                 }
             }
             match operation {
-                "list" => Ok(serde_json::json!([{
-                    "id": "old-42",
-                    "modelId": "vendor/new-a",
-                    "displayName": "vendor/new-a",
-                    "personalCustom": true
-                }])),
+                "list" => {
+                    let calls = self.calls.lock().unwrap();
+                    let mut ids = Vec::new();
+                    if !calls.iter().any(|(op, _)| op == "delete") {
+                        ids.push("old-42");
+                    }
+                    if calls.iter().any(|(op, _)| op == "add") {
+                        ids.push("new-42");
+                    }
+                    Ok(ids
+                        .into_iter()
+                        .map(|id| {
+                            json!({
+                                "id": id,
+                                "modelId": "vendor/new-a",
+                                "displayName": "vendor/new-a",
+                                "personalCustom": true
+                            })
+                        })
+                        .collect())
+                }
                 _ => Ok(serde_json::json!({ "code": 0 })),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn pending_target_drift_after_add_stops_before_any_operation_on_the_later_model() {
+        let a = json!({"custom_model_id":1,"name":"alpha","config_source":3});
+        let b = json!({"custom_model_id":2,"name":"beta","config_source":3});
+        let other = json!({"custom_model_id":3,"name":"beta","config_source":3});
+        for (initial, after, missing) in [
+            (json!([b]), json!([a]), true),
+            (json!([b]), json!([a, other]), false),
+            (json!([b]), json!([a, b, other]), false),
+            (json!([]), json!([a, b]), false),
+        ] {
+            let script = RecordingScript::new();
+            script
+                .pending
+                .lock()
+                .unwrap()
+                .extend([json!({"builder":initial}), json!({"builder":after})]);
+            let transport = TraeCodeCdpModelTransport::new(
+                script,
+                "secret".into(),
+                "https://example.test".into(),
+            );
+            let report = import_traecode_models(&transport, request(["alpha", "beta", "gamma"]))
+                .await
+                .unwrap();
+            assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
+            assert_eq!(report.added_models, ["alpha"]);
+            assert_eq!(report.failed_models[0].model_id, "beta");
+            assert_eq!(report.skipped_models, ["beta", "gamma"]);
+            if missing {
+                assert_eq!(report.missing_models, ["beta"]);
+            } else {
+                assert_eq!(report.unverified_models, ["beta"]);
+            }
+            let calls = transport.cdp.calls.lock().unwrap();
+            assert_eq!(
+                calls.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
+                ["list", "add", "refresh", "list"]
+            );
+            assert_eq!(calls[1].1[0]["model"], "alpha");
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_target_disappearing_while_removing_previous_row_is_reported() {
+        let a = json!({"custom_model_id":1,"name":"alpha","config_source":3});
+        let old = json!({"custom_model_id":2,"name":"alpha","config_source":3});
+        let b = json!({"custom_model_id":3,"name":"beta","config_source":3});
+        let script = RecordingScript::new();
+        script.pending.lock().unwrap().extend([
+            json!({"builder":[old,b]}),
+            json!({"builder":[old,b,a]}),
+            json!({"builder":[a]}),
+        ]);
+        let transport =
+            TraeCodeCdpModelTransport::new(script, "secret".into(), "https://example.test".into());
+        let report = import_traecode_models(&transport, request(["alpha", "beta"]))
+            .await
+            .unwrap();
+        assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
+        assert_eq!(report.added_models, ["alpha"]);
+        assert_eq!(report.missing_models, ["beta"]);
+        assert_eq!(report.skipped_models, ["beta"]);
+        let calls = transport.cdp.calls.lock().unwrap();
+        assert_eq!(
+            calls.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
+            ["list", "add", "refresh", "list", "delete", "refresh", "list"]
+        );
+        assert_eq!(calls[4].1[0]["id"], "2");
+    }
+
+    #[tokio::test]
+    async fn later_add_rechecks_all_previously_verified_rows_and_stops_on_drift() {
+        let a = json!({"custom_model_id":1, "name":"alpha", "config_source":3});
+        let b = json!({"custom_model_id":2, "name":"beta", "config_source":3});
+        let other = json!({"custom_model_id":3, "name":"alpha", "config_source":3});
+        for (rows, missing) in [
+            (json!([b]), true),
+            (json!([other, b]), false),
+            (json!([a, other, b]), false),
+        ] {
+            let script = RecordingScript::new();
+            script.pending.lock().unwrap().extend([
+                json!({"builder":[]}),
+                json!({"builder":[a]}),
+                json!({"builder":rows}),
+            ]);
+            let transport = TraeCodeCdpModelTransport::new(
+                script,
+                "secret".into(),
+                "https://example.test".into(),
+            );
+            let report = import_traecode_models(&transport, request(["alpha", "beta", "gamma"]))
+                .await
+                .unwrap();
+            assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
+            assert_eq!(report.added_models, ["beta"]);
+            assert_eq!(report.failed_models[0].model_id, "alpha");
+            assert_eq!(report.error_code.as_deref(), Some("traecode_verify_failed"));
+            assert_eq!(report.skipped_models, ["gamma"]);
+            if missing {
+                assert_eq!(report.missing_models, ["alpha"]);
+                assert!(report.unverified_models.is_empty());
+            } else {
+                assert!(report.missing_models.is_empty());
+                assert_eq!(report.unverified_models, ["alpha"]);
+            }
+            assert_eq!(
+                transport
+                    .cdp
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(op, _)| op == "add")
+                    .count(),
+                2
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rechecks_prior_rows_even_if_a_later_replacement_loses_its_own_record() {
+        let a = json!({"custom_model_id":1, "name":"alpha", "config_source":3});
+        let b = json!({"custom_model_id":2, "name":"beta", "config_source":3});
+        let old_b = json!({"custom_model_id":3, "name":"beta", "config_source":3});
+        let script = RecordingScript::new();
+        script.pending.lock().unwrap().extend([
+            json!({"builder":[old_b]}),
+            json!({"builder":[old_b,a]}),
+            json!({"builder":[old_b,a,b]}),
+            json!({"builder":[]}),
+        ]);
+        let transport =
+            TraeCodeCdpModelTransport::new(script, "secret".into(), "https://example.test".into());
+        let report = import_traecode_models(&transport, request(["alpha", "beta", "gamma"]))
+            .await
+            .unwrap();
+        assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
+        assert!(report.added_models.is_empty());
+        assert_eq!(report.missing_models, ["alpha", "beta"]);
+        assert_eq!(report.failed_models.len(), 2);
+        assert_eq!(report.skipped_models, ["gamma"]);
+    }
+
+    #[tokio::test]
+    async fn a_lost_delete_reply_is_resolved_by_a_verified_replacement() {
+        let transport = RecordingTraeCode::with_custom_models(["old-a"]);
+        transport.state.lock().unwrap().lose_delete_reply = true;
+        let report = import_traecode_models(&transport, request(["old-a", "new-b"]))
+            .await
+            .unwrap();
+        assert_eq!(report.outcome, TraeCodeImportOutcome::Committed);
+        assert_eq!(report.removed_count, 1);
+        assert_eq!(report.added_models, ["old-a", "new-b"]);
+        assert!(report.failed_models.is_empty());
+        assert!(report.skipped_models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn prefixed_model_falls_back_only_for_missing_or_null_display_names() {
+        for (display, success) in [
+            (None, true),
+            (Some(Value::Null), true),
+            (Some(json!("other")), false),
+            (Some(json!(42)), false),
+            (Some(json!("custom_openai_compatible//grok-3")), false),
+        ] {
+            let script = RecordingScript::new();
+            let old = json!({"custom_model_id":42,"name":"grok-3","config_source":3});
+            let mut new = json!({"custom_model_id":43,"name":"custom_openai_compatible//grok-3","config_source":3});
+            if let Some(name) = display {
+                new["display_name"] = name;
+            }
+            script.pending.lock().unwrap().extend([
+                json!({"builder":[old]}),
+                json!({"builder":[old,new]}),
+                json!({"builder":[new]}),
+            ]);
+            let transport = TraeCodeCdpModelTransport::new(
+                script,
+                "secret".into(),
+                "https://example.test".into(),
+            );
+            let report = import_traecode_models(&transport, request(["grok-3"]))
+                .await
+                .unwrap();
+            assert_eq!(report.outcome == TraeCodeImportOutcome::Committed, success);
+            assert_eq!(
+                transport
+                    .cdp
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(op, _)| op == "delete"),
+                success
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_names_allow_long_ids_with_colliding_truncated_labels() {
+        let first = "12345678901234567890123456789012-a";
+        let second = "12345678901234567890123456789012-b";
+        let script = RecordingScript::new();
+        let a = json!({"custom_model_id":1,"name":format!("custom_openai_compatible//{first}"),"config_source":3});
+        let b = json!({"custom_model_id":2,"name":format!("custom_openai_compatible//{second}"),"display_name":null,"config_source":3});
+        let old = json!({"custom_model_id":3,"name":second,"config_source":3});
+        let mut confirmed = b.clone();
+        confirmed["display_name"] = json!("123456789012345678901234567890~2");
+        script.pending.lock().unwrap().extend([
+            json!({"builder":[old]}),
+            json!({"builder":[old,a]}),
+            json!({"builder":[old,a,b]}),
+            json!({"builder":[a,confirmed]}),
+        ]);
+        let transport =
+            TraeCodeCdpModelTransport::new(script, "secret".into(), "https://example.test".into());
+        let report = import_traecode_models(&transport, request([first, second]))
+            .await
+            .unwrap();
+        assert_eq!(report.outcome, TraeCodeImportOutcome::Committed);
+        assert_eq!(report.added_models, [first, second]);
+        assert_eq!(report.removed_count, 1);
+    }
+
+    #[tokio::test]
+    async fn ambiguous_personal_models_or_duplicate_aliases_are_rejected_before_any_write() {
+        let transport =
+            RecordingTraeCode::with_custom_models(["old-a", "custom_openai_compatible//old-a"]);
+        for input in [
+            request(["new", "old-a"]),
+            request(["old-a", "custom_openai_compatible//old-a"]),
+        ] {
+            let err = import_traecode_models(&transport, input).await.unwrap_err();
+            assert_eq!(err, TraeCodeError::ModelConflict);
+        }
+        assert_eq!(transport.operations(), ["list"]);
+    }
+
+    #[tokio::test]
+    async fn stale_success_never_authorizes_deletion_even_if_a_managed_model_matches() {
+        let script = RecordingScript::new();
+        let old = json!({"id":"42","modelId":"alpha","displayName":"alpha","personalCustom":true});
+        let managed =
+            json!({"id":"43","modelId":"alpha","displayName":"alpha","personalCustom":false});
+        script
+            .pending
+            .lock()
+            .unwrap()
+            .extend([json!([old]), json!([old, managed])]);
+        let transport =
+            TraeCodeCdpModelTransport::new(script, "secret".into(), "https://example.test".into());
+        let report = import_traecode_models(&transport, request(["alpha", "beta"]))
+            .await
+            .unwrap();
+        assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
+        assert_eq!(report.error_code.as_deref(), Some("traecode_verify_failed"));
+        assert_eq!(report.unverified_models, ["alpha"]);
+        assert_eq!(report.skipped_models, ["beta"]);
+        assert_eq!(
+            transport
+                .cdp
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(op, _)| op.as_str())
+                .collect::<Vec<_>>(),
+            ["list", "add", "refresh", "list"]
+        );
+    }
+
+    #[tokio::test]
+    async fn deletion_that_unexpectedly_removes_both_rows_reports_exact_missing_model() {
+        let script = RecordingScript::new();
+        let old = json!({"id":"42","modelId":"alpha","displayName":"alpha","personalCustom":true});
+        let new = json!({"id":"43","modelId":"alpha","displayName":"alpha","personalCustom":true});
+        script
+            .pending
+            .lock()
+            .unwrap()
+            .extend([json!([old]), json!([old, new]), json!([])]);
+        let transport =
+            TraeCodeCdpModelTransport::new(script, "secret".into(), "https://example.test".into());
+        let report = import_traecode_models(&transport, request(["alpha", "beta"]))
+            .await
+            .unwrap();
+        assert!(report.added_models.is_empty());
+        assert_eq!(report.removed_count, 1);
+        assert_eq!(report.outcome, TraeCodeImportOutcome::Partial);
+        assert_eq!(report.missing_models, ["alpha"]);
+        assert_eq!(report.skipped_models, ["beta"]);
+        assert_eq!(report.failed_models[0].model_id, "alpha");
+        let serialized = serde_json::to_value(&report).unwrap();
+        assert_eq!(serialized["missingModels"], json!(["alpha"]));
+        assert_eq!(serialized["unverifiedModels"], json!([]));
+        assert!(!serialized.to_string().contains("secret"));
     }
 
     #[tokio::test]
@@ -942,7 +1489,7 @@ mod tests {
         let calls = transport.cdp.calls.lock().unwrap();
         assert_eq!(
             calls.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
-            ["list", "list", "list", "delete", "add", "refresh"]
+            ["list", "list", "list", "add", "refresh", "list", "delete", "refresh", "list"]
         );
         assert!(calls.iter().take(3).all(|(_, args)| args.is_empty()));
     }
@@ -1035,7 +1582,6 @@ mod tests {
             calls.as_slice(),
             [
                 ("list".into(), vec![]),
-                ("delete".into(), vec![serde_json::json!({ "id": "old-42" })]),
                 (
                     "add".into(),
                     vec![serde_json::json!({
@@ -1049,6 +1595,10 @@ mod tests {
                     })],
                 ),
                 ("refresh".into(), vec![]),
+                ("list".into(), vec![]),
+                ("delete".into(), vec![serde_json::json!({ "id": "old-42" })]),
+                ("refresh".into(), vec![]),
+                ("list".into(), vec![]),
             ]
         );
     }
