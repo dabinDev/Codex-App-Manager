@@ -407,10 +407,18 @@ export interface ApiConfigSession {
   warning: string | null;
 }
 
+export const DESKTOP_PROVIDERS = ["openai", "gemini", "grok", "deepseek", "anthropic", "mixed", "other", "media"] as const;
+
+export interface DesktopModelCatalog {
+  models: string[];
+  recommended: string[];
+}
+
 export interface ApiConfigKey {
   id: number;
   name: string;
   groupName: string;
+  desktopProvider?: (typeof DESKTOP_PROVIDERS)[number];
   isGptGroup?: boolean;
   maskedKey: string;
   status: ApiConfigKeyStatus;

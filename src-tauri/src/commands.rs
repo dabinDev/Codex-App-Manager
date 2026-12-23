@@ -10,6 +10,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::app::atomic_file;
 use crate::app::config_health::{ConfigHealth, ConfigStatus, StoreLoadHealth};
+use crate::app::desktop_models::{DesktopModelCatalog, DesktopTarget};
 use crate::app::diagnostics::Diagnostics;
 use crate::app::disk::available_space;
 use crate::app::install_tx::SelfUpdatePolicyTransition;
@@ -2068,29 +2069,25 @@ pub async fn api_config_keys(
 pub async fn api_config_models(
     state: State<'_, ManagerState>,
     key_id: u64,
-    prefer_current: Option<bool>,
-) -> Result<Vec<String>, CommandError> {
-    let models = state
+) -> Result<DesktopModelCatalog, CommandError> {
+    state
         .orange
-        .models_for_key(key_id)
+        .desktop_catalog(key_id, DesktopTarget::Codex)
         .await
-        .map_err(orange_command_error)?;
-    let mut models = crate::app::codex_model_config::codex_models(&models);
-    if prefer_current == Some(true) && models.len() > 1 {
-        crate::app::codex_provider::prioritize_local_model(&mut models);
-    }
-    Ok(models)
+        .map(|(_, catalog)| catalog)
+        .map_err(orange_command_error)
 }
 
 #[tauri::command]
 pub async fn api_config_traecode_models(
     state: State<'_, ManagerState>,
     key_id: u64,
-) -> Result<Vec<String>, CommandError> {
+) -> Result<DesktopModelCatalog, CommandError> {
     state
         .orange
-        .models_for_key(key_id)
+        .desktop_catalog(key_id, DesktopTarget::Traecode)
         .await
+        .map(|(_, catalog)| catalog)
         .map_err(orange_command_error)
 }
 
@@ -2100,6 +2097,7 @@ pub async fn api_config_workbuddy_models(
     state: State<'_, ManagerState>,
     key_id: u64,
 ) -> Result<Vec<String>, CommandError> {
+    state.orange.checked_desktop_key(key_id, DesktopTarget::Workbuddy).await.map_err(orange_command_error)?;
     state
         .orange
         .models_for_key(key_id)
@@ -2120,7 +2118,7 @@ pub async fn api_config_import_workbuddy(
     let current = api_config_workbuddy_models(state.clone(), key_id).await?;
     crate::app::codex_model_config::ensure_models_are_current(&selected, &current)
         .map_err(codex_model_config_command_error)?;
-    let key = state.orange.full_key(key_id).await.map_err(orange_command_error)?;
+    let key = state.orange.checked_desktop_key(key_id, DesktopTarget::Workbuddy).await.map_err(orange_command_error)?;
     let _operation = begin_guard(&state, OperationKind::ProviderWrite)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::app::workbuddy_import::import_models(&selected, &key).map_err(|code| CommandError {
@@ -2147,17 +2145,12 @@ pub async fn api_config_import_codex(
     let default_model = default_model.trim().to_owned();
     crate::app::codex_model_config::validate_codex_default(&selected, &default_model)
         .map_err(codex_model_config_command_error)?;
-    let api_key = state
+    let (api_key, catalog) = state
         .orange
-        .full_key(key_id)
+        .desktop_catalog(key_id, DesktopTarget::Codex)
         .await
         .map_err(orange_command_error)?;
-    let current = state
-        .orange
-        .models_for_key(key_id)
-        .await
-        .map_err(orange_command_error)?;
-    crate::app::codex_model_config::ensure_models_are_current(&selected, &current)
+    crate::app::codex_model_config::ensure_models_are_current(&selected, &catalog.models)
         .map_err(codex_model_config_command_error)?;
     let _operation = begin_guard(&state, OperationKind::ProviderWrite)?;
     let report = tauri::async_runtime::spawn_blocking(move || {
@@ -2244,18 +2237,13 @@ pub async fn api_config_import_traecode(
 ) -> Result<crate::app::traecode_import::TraeCodeImportReport, CommandError> {
     let selected = crate::app::codex_model_config::normalize_model_selection(&models)
         .map_err(codex_model_config_command_error)?;
-    let current = state
+    let (api_key, catalog) = state
         .orange
-        .models_for_key(key_id)
+        .desktop_catalog(key_id, DesktopTarget::Traecode)
         .await
         .map_err(orange_command_error)?;
-    crate::app::codex_model_config::ensure_models_are_current(&selected, &current)
+    crate::app::codex_model_config::ensure_models_are_current(&selected, &catalog.models)
         .map_err(codex_model_config_command_error)?;
-    let api_key = state
-        .orange
-        .full_key(key_id)
-        .await
-        .map_err(orange_command_error)?;
 
     let _guard = TRAECODE_COMMAND_LOCK
         .try_lock()
@@ -2313,7 +2301,7 @@ pub async fn api_config_import_ccs(
 ) -> Result<(), CommandError> {
     let api_key = state
         .orange
-        .full_key(key_id)
+        .checked_desktop_key(key_id, DesktopTarget::Codex)
         .await
         .map_err(orange_command_error)?;
     let provider_name = state.orange.provider_name().await;
@@ -2330,18 +2318,13 @@ pub async fn api_config_write_local(
     state: State<'_, ManagerState>,
     key_id: u64,
 ) -> Result<crate::app::codex_provider::ProviderWriteReport, CommandError> {
-    let available = state
+    let (api_key, catalog) = state
         .orange
-        .models_for_key(key_id)
+        .desktop_catalog(key_id, DesktopTarget::Codex)
         .await
         .map_err(orange_command_error)?;
-    let (models, _) = crate::app::codex_model_config::all_models_with_default(&available)
+    let models = crate::app::codex_model_config::normalize_model_selection(&catalog.recommended)
         .map_err(codex_model_config_command_error)?;
-    let api_key = state
-        .orange
-        .full_key(key_id)
-        .await
-        .map_err(orange_command_error)?;
     let _operation = begin_guard(&state, OperationKind::ProviderWrite)?;
     let report = tauri::async_runtime::spawn_blocking(move || {
         let _guard = PROVIDER_COMMAND_LOCK.try_lock().map_err(|_| CommandError {

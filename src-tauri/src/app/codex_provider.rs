@@ -232,23 +232,6 @@ pub fn write_provider_files(
     )
 }
 
-/// The picker only needs a preference, not credentials or a full inspection.
-pub fn prioritize_local_model(models: &mut [String]) {
-    let Some(home) = crate::app::paths::codex_home_dir() else {
-        return;
-    };
-    let path = home.join("config.toml");
-    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024) {
-        return;
-    }
-    let Ok(contents) = fs::read(path) else { return };
-    if let Some(index) = crate::app::codex_model_config::preferred_model(models, &contents)
-        .and_then(|id| models.iter().position(|model| model == id))
-    {
-        models[..=index].rotate_right(1);
-    }
-}
-
 /// Use this key's current GPT catalog, retaining a compatible default if possible.
 pub fn write_available_provider_files(
     permit: ProviderWritePermit,

@@ -5,6 +5,7 @@ import type {
   ApiConfigDestination,
   ApiConfigKey,
   CodexModelImportReport,
+  DesktopModelCatalog,
   TraeCodeImportReport,
   TraeCodeProbe,
   WorkBuddyImportReport,
@@ -21,6 +22,19 @@ const MODEL_TITLES = {
   traecode: "config.modelsTitleTraeCode",
   workbuddy: "config.modelsTitleWorkBuddy",
 } as const;
+
+export function supportsModelImport(key: ApiConfigKey, destination: ApiConfigDestination): boolean {
+  const { desktopProvider, groupName } = key;
+  if (desktopProvider === "media" || /视频|視頻|影片|視訊|video/i.test(groupName)) return false;
+  if (destination === "workbuddy") return true;
+  if (destination === "traecode") return desktopProvider !== "other";
+  // Older clients did not tag providers. Only identify an explicit GPT group on those lists.
+  return desktopProvider === "openai" || (desktopProvider === undefined && /gpt|openai/i.test(groupName));
+}
+
+export function isGptModel(model: string) {
+  return model.toLowerCase().startsWith("gpt-");
+}
 
 function WorkBuddyReview({ apiKey, models, onEdit, onReload, onClose }: {
   apiKey: ApiConfigKey;
@@ -109,7 +123,10 @@ export function ModelImportSheet({
   const { t, lang } = useI18n();
   const titleId = useId();
   const descriptionId = useId();
-  const [models, setModels] = useState<string[] | null>(null);
+  const allowed = apiKey.actionable && supportsModelImport(apiKey, destination);
+  const [catalog, setCatalog] = useState<DesktopModelCatalog | null>(null);
+  const models = catalog?.models ?? null;
+  const recommended = catalog?.recommended ?? [];
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -126,8 +143,9 @@ export function ModelImportSheet({
   const [reviewingWorkBuddy, setReviewingWorkBuddy] = useState(false);
 
   useEffect(() => {
+    if (!allowed) return;
     let cancelled = false;
-    setModels(null);
+    setCatalog(null);
     setSelected(new Set());
     setDefaultModel(null);
     setSearch("");
@@ -141,22 +159,20 @@ export function ModelImportSheet({
     setTraeReport(null);
     setReviewingWorkBuddy(false);
     const loadModels = destination === "codex"
-      ? managerApi.apiConfigModels(apiKey.id, true)
+      ? managerApi.apiConfigModels(apiKey.id)
       : destination === "workbuddy"
-        ? managerApi.apiConfigWorkBuddyModels(apiKey.id)
+        ? managerApi.apiConfigWorkBuddyModels(apiKey.id).then(models => ({ models, recommended: [] }))
         : managerApi.apiConfigTraeCodeModels(apiKey.id);
     void loadModels
       .then((items) => {
-        if (!cancelled) {
-          const available = destination === "codex"
-            ? items.filter((model) => model.trim().toLowerCase().startsWith("gpt-"))
-            : items;
-          setModels(available);
-          if (destination === "codex") {
-            setSelected(new Set(available.length > MAX_API_CONFIG_MODELS ? available.slice(0, 1) : available));
-            setDefaultModel(available[0] ?? null);
-          }
-        }
+        if (cancelled) return;
+        const available = destination === "codex" ? {
+          models: items.models.filter(isGptModel),
+          recommended: items.recommended.filter(isGptModel),
+        } : items;
+        setCatalog(available);
+        setSelected(new Set(available.recommended));
+        setDefaultModel(available.recommended[0] ?? null);
       })
       .catch((cause) => {
         if (!cancelled) setLoadError(errorCode(cause) ?? "unknown");
@@ -164,14 +180,13 @@ export function ModelImportSheet({
     return () => {
       cancelled = true;
     };
-  }, [apiKey.id, destination, reloadToken]);
+  }, [allowed, apiKey.id, destination, reloadToken]);
 
   const selectedModels = useMemo(
     () => models?.filter((model) => selected.has(model)) ?? [],
     [models, selected],
   );
   const overLimit = selectedModels.length > MAX_API_CONFIG_MODELS;
-  const chooseSubset = destination === "codex" && (models?.length ?? 0) > MAX_API_CONFIG_MODELS;
   const effectiveDefault = defaultModel && selected.has(defaultModel) ? defaultModel : selectedModels[0];
   const query = search.trim().toLowerCase();
   const visibleModels = models?.filter(model => (!selectedOnly || selected.has(model)) && model.toLowerCase().includes(query));
@@ -182,15 +197,31 @@ export function ModelImportSheet({
     ? visibleModels?.slice((currentPage - 1) * MODEL_PAGE_SIZE, currentPage * MODEL_PAGE_SIZE)
     : visibleModels;
 
-  const toggleModel = (model: string, checked: boolean) => {
+  const changeSelection = (next: Set<string>) => {
     setTraeProbe(null);
     setTraeReport(null);
-    setSelected((current) => {
-      const next = new Set(current);
+    setSubmitError(null);
+    setSelected(next);
+    if (destination === "codex" && (!defaultModel || !next.has(defaultModel))) {
+      setDefaultModel(models?.find(model => next.has(model)) ?? null);
+    }
+  };
+
+  const toggleModels = (matches: string[], checked: boolean) => {
+    const next = new Set(selected);
+    for (const model of matches) {
       if (checked) next.add(model);
       else next.delete(model);
-      return next;
-    });
+    }
+    changeSelection(next);
+  };
+
+  const restoreRecommendations = () => {
+    changeSelection(new Set(recommended));
+    setDefaultModel(recommended[0] ?? null);
+    setSearch("");
+    setSelectedOnly(false);
+    setPage(1);
   };
 
   const submitCodex = async () => {
@@ -269,10 +300,12 @@ export function ModelImportSheet({
 
   const reload = () => {
     setReviewingWorkBuddy(false);
-    setModels(null);
+    setCatalog(null);
     setLoadError(null);
     setReloadToken((value) => value + 1);
   };
+
+  if (!allowed) return null;
 
   if (destination === "workbuddy" && reviewingWorkBuddy) {
     return <WorkBuddyReview apiKey={apiKey} models={selectedModels} onClose={onClose}
@@ -350,8 +383,9 @@ export function ModelImportSheet({
 
       {models && models.length > 0 ? (
         <>
-        {destination === "codex" && <p className="api-model-write-hint">{chooseSubset
+        {destination === "codex" && <p className="api-model-write-hint">{models.length > MAX_API_CONFIG_MODELS
           ? t("config.codexSubset", { n: models.length, max: MAX_API_CONFIG_MODELS }) : t("config.confirm.body")}</p>}
+        {recommended.length > 0 && <p className="api-model-write-hint">{t("config.modelRecommendationHint")}</p>}
         {destination === "codex" && <label className="api-model-default">{t("config.inspectDefault")}
           <select className="input" value={effectiveDefault ?? ""} onChange={e => setDefaultModel(e.target.value)}
             disabled={submitting || !selectedModels.length || overLimit}>
@@ -362,17 +396,16 @@ export function ModelImportSheet({
           aria-label={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
           placeholder={lang.startsWith("zh") ? "搜索此密钥的模型" : "Search this key’s models"}
           onChange={e => { setSearch(e.target.value); setPage(1); }} />}
-        {(destination !== "codex" || chooseSubset) && visibleModels && <div className="api-model-bulk">
+        {visibleModels && <div className="api-model-bulk">
+          {recommended.length > 0 && (
+            <button type="button" className="linkbtn" disabled={submitting} onClick={restoreRecommendations}>
+              {t("config.restoreModelRecommendations")}
+            </button>
+          )}
           <button type="button" className="linkbtn" disabled={submitting || visibleModels.every(model => selected.has(model))}
-            onClick={() => {
-              setSelected(current => new Set([...current, ...visibleModels]));
-              setTraeProbe(null); setTraeReport(null);
-            }}>{lang.startsWith("zh") ? "勾选当前结果" : "Select matching models"} ({visibleModels.length})</button>
+            onClick={() => toggleModels(visibleModels, true)}>{lang.startsWith("zh") ? "勾选当前结果" : "Select matching models"} ({visibleModels.length})</button>
           <button type="button" className="linkbtn" disabled={submitting || !visibleModels.some(model => selected.has(model))}
-            onClick={() => {
-              setSelected(current => { const next = new Set(current); visibleModels.forEach(model => next.delete(model)); return next; });
-              setTraeProbe(null); setTraeReport(null);
-            }}>{lang.startsWith("zh") ? "取消勾选当前结果" : "Deselect matching models"}</button>
+            onClick={() => toggleModels(visibleModels, false)}>{lang.startsWith("zh") ? "取消勾选当前结果" : "Deselect matching models"}</button>
           <button type="button" className="linkbtn" aria-pressed={selectedOnly}
             disabled={submitting || (!selectedOnly && !selectedModels.length)}
             onClick={() => { setSelectedOnly(!selectedOnly); setSearch(""); setPage(1); }}>
@@ -386,22 +419,12 @@ export function ModelImportSheet({
             return (
               <div className="api-model-row" key={model}>
                 <label>
-                  {destination !== "codex" || chooseSubset ? (
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={submitting}
-                      onChange={(event) => toggleModel(model, event.currentTarget.checked)}
-                    />
-                  ) : (
-                    <input
-                      type="radio"
-                      name={titleId}
-                      checked={effectiveDefault === model}
-                      disabled={submitting}
-                      onChange={() => setDefaultModel(model)}
-                    />
-                  )}
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={submitting}
+                    onChange={(event) => toggleModels([model], event.currentTarget.checked)}
+                  />
                   <code>{model}</code>
                   {destination === "codex" && effectiveDefault === model && (
                     <span aria-hidden="true">{t("config.inspectDefault")}</span>

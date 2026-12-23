@@ -46,6 +46,10 @@ const SESSION: ApiConfigSession = {
   warning: null,
 };
 
+function catalog(...models: string[]) {
+  return { models, recommended: models.slice(0, 1) };
+}
+
 function activeKey(overrides: Partial<ApiConfigKey> = {}): ApiConfigKey {
   return {
     id: 1,
@@ -117,7 +121,7 @@ async function openCodexWrite(user: ReturnType<typeof userEvent.setup>) {
 
 async function confirmWrite(user: ReturnType<typeof userEvent.setup>) {
   const dialog = await openCodexWrite(user);
-  await user.click(await dialog.findByRole("checkbox"));
+  await user.click(await dialog.findByRole("checkbox", { name: /If Codex is running/ }));
   await user.click(dialog.getByRole("button", { name: "Back up and replace" }));
 }
 
@@ -131,7 +135,7 @@ describe("ApiKeyList", () => {
     api.apiConfigImportCcs.mockReset();
     api.apiConfigWriteLocal.mockReset();
     api.apiConfigImportCodex.mockReset();
-    api.apiConfigModels.mockReset().mockResolvedValue(["gpt-6.1-sol"]);
+    api.apiConfigModels.mockReset().mockResolvedValue(catalog("gpt-6.1-sol"));
     api.apiConfigRestartCodex.mockReset();
     api.apiConfigInspectLocal.mockReset().mockResolvedValue(INSPECTION);
     api.apiConfigKeys.mockResolvedValue(list([activeKey({ enabled: true })]));
@@ -147,16 +151,46 @@ describe("ApiKeyList", () => {
     api.apiConfigRestartCodex.mockResolvedValue(undefined);
   });
 
-  it("shows only verified GPT keys in Codex and all keys in TraeCode", async () => {
-    api.apiConfigModels.mockImplementation(async (id) => id === 1 ? ["gpt-6.1-sol", "claude-sonnet-4"] : ["grok-3"]);
-    renderKeyList(list([activeKey(), activeKey({id: 2, name: "Grok key", groupName: "Grok"})]));
+  it("limits discovery, filters and model actions to compatible groups on every tab", async () => {
+    const user = userEvent.setup();
+    renderKeyList(list([
+      activeKey({ desktopProvider: "openai", isGptGroup: false }),
+      activeKey({ id: 2, name: "Grok key", groupName: "Grok", desktopProvider: "grok" }),
+      activeKey({ id: 3, groupName: "GPT", desktopProvider: "media" }),
+      activeKey({ id: 4, groupName: "md视频" }),
+      activeKey({ id: 5, groupName: "Video Pro" }),
+      activeKey({ id: 6, groupName: "Custom", desktopProvider: "other" }),
+      activeKey({ id: 7, groupName: "Claude", desktopProvider: "anthropic" }),
+      activeKey({ id: 8, groupName: "Gemini", desktopProvider: "gemini" }),
+      activeKey({ id: 9, groupName: "DeepSeek", desktopProvider: "deepseek" }),
+      activeKey({ id: 10, groupName: "Multi", desktopProvider: "mixed" }),
+      activeKey({ id: 11, groupName: "视频专用", desktopProvider: "mixed" }),
+    ]));
     expect(screen.queryByTestId("api-key-2")).not.toBeInTheDocument();
     expect(await screen.findByTestId("api-key-1")).toBeVisible();
-    await waitFor(() => expect(api.apiConfigModels).toHaveBeenCalledWith(2));
+    expect(screen.getAllByTestId(/^api-key-/)).toHaveLength(1);
+    expect(api.apiConfigModels.mock.calls).toEqual([[1]]);
     expect(screen.queryByTestId("api-key-2")).not.toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole("tab", {name: "TraeCode"}));
-    expect(screen.getByTestId("api-key-2")).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "TraeCode" }));
+    expect(screen.getByText("6 keys")).toBeVisible();
+    for (const id of [1, 2, 7, 8, 9, 10]) expect(screen.getByTestId(`api-key-${id}`)).toBeVisible();
+    for (const label of ["GPT", "md视频", "Video Pro", "Custom"]) {
+      expect(screen.queryByRole("option", { name: label })).toBeNull();
+    }
     expect(screen.queryByRole("button", {name: "Import to CCS"})).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "WorkBuddy" }));
+    expect(screen.getByText("7 keys")).toBeVisible();
+    expect(screen.getByTestId("api-key-6")).toBeVisible();
+    for (const id of [3, 4, 5, 11]) expect(screen.queryByTestId(`api-key-${id}`)).toBeNull();
+  });
+
+  it("skips video-only keys before discovery without leaving a permanent spinner", async () => {
+    renderKeyList(list([activeKey({ groupName: "AI 视频", desktopProvider: "media" })]));
+    expect(screen.getByText("No verified GPT keys. Refresh to check available models.")).toBeVisible();
+    expect(api.apiConfigModels).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: "TraeCode" }));
+    expect(screen.queryByTestId("api-key-1")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check local configuration" })).toBeNull();
   });
 
   it("supports WorkBuddy keyboard navigation and key groups without Codex or TraeCode actions", async () => {
@@ -197,7 +231,7 @@ describe("ApiKeyList", () => {
   });
 
   it("filters GPT keys before pagination even when they follow a full page of other keys", async () => {
-    api.apiConfigModels.mockImplementation(async (id) => id > 20 ? ["gpt-6.1-sol"] : ["gemini-2.5-pro"]);
+    api.apiConfigModels.mockImplementation(async (id) => id > 20 ? catalog("gpt-6.1-sol") : catalog("gemini-2.5-pro"));
     renderKeyList(list(Array.from({length: 22}, (_, index) => activeKey({id: index + 1, name: `Key ${index + 1}`}))));
     expect(await screen.findByTestId("api-key-22")).toBeVisible();
     expect(screen.getAllByTestId(/^api-key-/)).toHaveLength(2);
@@ -230,15 +264,15 @@ describe("ApiKeyList", () => {
   });
 
   it("hides local Codex write for a key without GPT models", async () => {
-    api.apiConfigModels.mockResolvedValue(["grok-3", "gemini-2.5-pro"]);
-    renderKeyList(list([activeKey({groupName: "Grok"})]));
+    api.apiConfigModels.mockResolvedValue(catalog("grok-3", "gemini-2.5-pro"));
+    renderKeyList(list([activeKey({ desktopProvider: "openai" })]));
     await waitFor(() => expect(api.apiConfigModels).toHaveBeenCalledWith(1));
     await waitFor(() => expect(screen.queryByRole("button", {name: "Write to computer"})).not.toBeInTheDocument());
     expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
   });
 
   it("keeps just one action on Codex rows and inspection for actionable TraeCode keys", async () => {
-    api.apiConfigModels.mockImplementation(async (id) => id === 1 ? ["gpt-6"] : ["gemini-pro"]);
+    api.apiConfigModels.mockImplementation(async (id) => id === 1 ? catalog("gpt-6") : catalog("gemini-pro"));
     const user = userEvent.setup();
     renderKeyList(list([activeKey(), activeKey({ id: 2, name: "Gemini" }), activeKey({ id: 3, actionable: false })]));
     const codex = await screen.findByTestId("api-key-1");
@@ -349,18 +383,18 @@ describe("ApiKeyList", () => {
   });
 
   it("bounds background discovery and cancels remaining keys when changing tabs", async () => {
-    let finish!: (models: string[]) => void;
+    let finish!: (models: ReturnType<typeof catalog>) => void;
     api.apiConfigModels.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     renderKeyList(list([activeKey(), activeKey({id: 2, name: "Second"})]));
     await waitFor(() => expect(api.apiConfigModels).toHaveBeenCalledTimes(1));
     await userEvent.setup().click(screen.getByRole("tab", {name: "TraeCode"}));
-    finish(["gpt-6.1-sol"]);
+    finish(catalog("gpt-6.1-sol"));
     await waitFor(() => expect(screen.getByRole("tab", {name: "TraeCode"})).toHaveAttribute("aria-selected", "true"));
     expect(api.apiConfigModels).toHaveBeenCalledTimes(1);
   });
 
   it("keeps one discovery in flight when returning to Codex before a request settles", async () => {
-    let finish!: (models: string[]) => void;
+    let finish!: (models: ReturnType<typeof catalog>) => void;
     api.apiConfigModels.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const user = userEvent.setup();
     renderKeyList(list([activeKey()]));
@@ -370,7 +404,7 @@ describe("ApiKeyList", () => {
       await user.click(screen.getByRole("tab", {name: "Codex"}));
     }
     expect(api.apiConfigModels).toHaveBeenCalledTimes(1);
-    finish(["gpt-6.1-sol"]);
+    finish(catalog("gpt-6.1-sol"));
     expect(await screen.findByTestId("api-key-1")).toBeVisible();
     expect(api.apiConfigModels).toHaveBeenCalledTimes(2);
   });
@@ -384,10 +418,10 @@ describe("ApiKeyList", () => {
 
   it("matches verified Codex models, then resets filters before using TraeCode groups and status", async () => {
     const user = userEvent.setup();
-    api.apiConfigModels.mockImplementation(async id => id === 1 ? ["gpt-5.5", "claude"] : ["gpt-6"]);
+    api.apiConfigModels.mockImplementation(async id => id === 1 ? catalog("gpt-5.5", "claude") : catalog("gpt-6"));
     renderKeyList(list([
       activeKey(),
-      activeKey({ id: 2, name: "Second", groupName: "Pro" }),
+      activeKey({ id: 2, name: "Second", groupName: "Pro", desktopProvider: "openai" }),
       activeKey({ id: 3, name: "Third", groupName: "Pro", status: "expired", actionable: false }),
     ]));
     await screen.findByTestId("api-key-2");
@@ -539,20 +573,18 @@ describe("ApiKeyList", () => {
     expect(screen.getByText("No API keys available")).toBeInTheDocument();
   });
 
-  it("prefers the existing available model and never uses the old quick write or CCS shortcut", async () => {
+  it("writes only the recommended GPT model by default without the old quick write or CCS shortcut", async () => {
     const user = userEvent.setup();
-    api.apiConfigModels.mockImplementation(async (_id, preferCurrent) => preferCurrent
-      ? ["gpt-6.1-sol", "gpt-6.3-astra"] : ["gpt-6.3-astra", "gpt-6.1-sol"]);
+    api.apiConfigModels.mockResolvedValue(catalog("gpt-6.3-astra", "gpt-6.1-sol"));
     renderKeyList(list([activeKey()]));
     const dialog = await openCodexWrite(user);
-    expect(await dialog.findByRole("combobox")).toHaveValue("gpt-6.1-sol");
-    expect(api.apiConfigModels.mock.calls).toEqual([[1], [1, true]]);
+    expect(await dialog.findByRole("combobox")).toHaveValue("gpt-6.3-astra");
+    expect(api.apiConfigModels.mock.calls).toEqual([[1], [1]]);
     expect(api.apiConfigInspectLocal).not.toHaveBeenCalled();
-    expect(dialog.getByRole("radio", { name: "gpt-6.1-sol" })).toBeChecked();
-    await user.selectOptions(dialog.getByRole("combobox"), "gpt-6.3-astra");
-    await user.click(dialog.getByRole("checkbox"));
+    expect(dialog.getByRole("checkbox", { name: "gpt-6.1-sol" })).not.toBeChecked();
+    await user.click(dialog.getByRole("checkbox", { name: /If Codex is running/ }));
     await user.click(dialog.getByRole("button", { name: "Back up and replace" }));
-    expect(api.apiConfigImportCodex).toHaveBeenCalledWith(1, ["gpt-6.1-sol", "gpt-6.3-astra"], "gpt-6.3-astra");
+    expect(api.apiConfigImportCodex).toHaveBeenCalledWith(1, ["gpt-6.3-astra"], "gpt-6.3-astra");
     expect(api.apiConfigWriteLocal).not.toHaveBeenCalled();
     expect(api.apiConfigImportCcs).not.toHaveBeenCalled();
   });
@@ -584,7 +616,7 @@ describe("ApiKeyList", () => {
     expect(dialog).toHaveTextContent("reasoning levels");
     expect(within(dialog).getByRole("button", { name: "Back up and replace" })).toBeDisabled();
     expect(api.apiConfigImportCodex).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole("checkbox"));
+    await user.click(within(dialog).getByRole("checkbox", { name: /If Codex is running/ }));
     await user.click(within(dialog).getByRole("button", { name: "Back up and replace" }));
 
     expect(api.apiConfigImportCodex).toHaveBeenCalledWith(1, ["gpt-6.1-sol"], "gpt-6.1-sol");

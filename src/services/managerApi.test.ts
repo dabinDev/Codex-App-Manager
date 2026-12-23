@@ -60,17 +60,18 @@ describe("API configuration IPC", () => {
     expect(JSON.stringify(invokeMock.mock.calls)).not.toContain("sk-secret");
   });
 
-  it("requests the current Codex default only for the write panel and preserves backend order", async () => {
+  it("uses only recommendations from the chosen key's desktop catalog, never a stale local default", async () => {
     window.__TAURI_INTERNALS__ = {};
-    const available = ["gpt-6.3-astra", "gpt-6.1-sol"];
-    const preferred = ["gpt-6.1-sol", "gpt-6.3-astra"];
-    invokeMock.mockResolvedValueOnce(available).mockResolvedValueOnce(preferred);
-    await expect(managerApi.apiConfigModels(41)).resolves.toEqual(available);
-    await expect(managerApi.apiConfigModels(41, true)).resolves.toEqual(preferred);
+    const catalog = { models: ["gpt-6.3-astra", "gpt-6.1-sol"], recommended: ["gpt-6.3-astra"] };
+    invokeMock.mockResolvedValueOnce(catalog);
+    await expect(managerApi.apiConfigModels(41)).resolves.toEqual(catalog);
     expect(invokeMock.mock.calls).toEqual([
       ["api_config_models", { keyId: 41 }],
-      ["api_config_models", { keyId: 41, preferCurrent: true }],
     ]);
+    for (const recommended of [["grok-4.7"], ["gpt-6.3-astra", "gpt-6.3-astra"], null]) {
+      invokeMock.mockResolvedValueOnce({ ...catalog, recommended });
+      await expect(managerApi.apiConfigTraeCodeModels(41)).rejects.toMatchObject({ code: "contract_mismatch" });
+    }
   });
 
   it("uses only the chosen key ID and model IDs for WorkBuddy and rejects inconsistent results", async () => {
@@ -93,9 +94,10 @@ describe("API configuration IPC", () => {
   it("reads large Codex and TraeCode catalogs but rejects a 257-model write before IPC", async () => {
     window.__TAURI_INTERNALS__ = {};
     const ids = Array.from({ length: 257 }, (_, i) => `gpt-5.4-${i}`);
-    invokeMock.mockResolvedValueOnce(ids).mockResolvedValueOnce(ids);
-    await expect(managerApi.apiConfigModels(41)).resolves.toEqual(ids);
-    await expect(managerApi.apiConfigTraeCodeModels(41)).resolves.toEqual(ids);
+    const catalog = { models: ids, recommended: [ids[0]] };
+    invokeMock.mockResolvedValueOnce(catalog).mockResolvedValueOnce(catalog);
+    await expect(managerApi.apiConfigModels(41)).resolves.toEqual(catalog);
+    await expect(managerApi.apiConfigTraeCodeModels(41)).resolves.toEqual(catalog);
     await expect(managerApi.apiConfigImportCodex(41, ids, ids[0])).rejects.toMatchObject({ code: "provider_models_invalid" });
     await expect(managerApi.apiConfigImportTraeCode(41, ids, false)).rejects.toMatchObject({ code: "provider_models_invalid" });
     expect(invokeMock).toHaveBeenCalledTimes(2);

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { DESKTOP_PROVIDERS, type DesktopModelCatalog } from "../shared/types";
 
 import type {
   AncillaryRetryReport,
@@ -670,6 +671,7 @@ function guardApiConfigKeys(keys: ApiConfigKeyList): ApiConfigKeyList {
       item.id < 0 ||
       typeof item.name !== "string" ||
       typeof item.groupName !== "string" ||
+      (item.desktopProvider !== undefined && !DESKTOP_PROVIDERS.some(provider => provider === item.desktopProvider)) ||
       (item.isGptGroup !== undefined && typeof item.isGptGroup !== "boolean") ||
       typeof item.maskedKey !== "string" ||
       typeof item.status !== "string" ||
@@ -773,9 +775,13 @@ function modelImportRequestError(
   return null;
 }
 
-function guardApiConfigModels(models: string[]): string[] {
-  if (!isModelCatalog(models)) throw contractError("API model list");
-  return models;
+function guardApiConfigModels(catalog: DesktopModelCatalog): DesktopModelCatalog {
+  if (!isRecord(catalog) || !isModelCatalog(catalog.models) ||
+      !modelIdsAreValid(catalog.recommended, true) ||
+      catalog.recommended.some(id => !catalog.models.includes(id))) {
+    throw contractError("desktop model catalog");
+  }
+  return catalog;
 }
 
 function guardCodexModelImport(report: CodexModelImportReport): CodexModelImportReport {
@@ -1000,18 +1006,18 @@ export const managerApi = {
     if (!hasTauriRuntime()) return desktopRequired();
     return invoke<ApiConfigKeyList>("api_config_keys").then(guardApiConfigKeys);
   },
-  apiConfigModels(keyId: number, preferCurrent = false): Promise<string[]> {
+  apiConfigModels(keyId: number): Promise<DesktopModelCatalog> {
     if (!hasTauriRuntime()) return desktopRequired();
     const invalid = modelImportRequestError(keyId);
     if (invalid) return Promise.reject(invalid);
-    return invoke<string[]>("api_config_models", preferCurrent ? { keyId, preferCurrent } : { keyId })
+    return invoke<DesktopModelCatalog>("api_config_models", { keyId })
       .then(guardApiConfigModels);
   },
-  apiConfigTraeCodeModels(keyId: number): Promise<string[]> {
+  apiConfigTraeCodeModels(keyId: number): Promise<DesktopModelCatalog> {
     if (!hasTauriRuntime()) return desktopRequired();
     const invalid = modelImportRequestError(keyId);
     if (invalid) return Promise.reject(invalid);
-    return invoke<string[]>("api_config_traecode_models", { keyId }).then(guardApiConfigModels);
+    return invoke<DesktopModelCatalog>("api_config_traecode_models", { keyId }).then(guardApiConfigModels);
   },
   apiConfigWorkBuddyModels(keyId: number): Promise<string[]> {
     if (!hasTauriRuntime()) return desktopRequired();

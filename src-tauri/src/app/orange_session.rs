@@ -12,10 +12,12 @@ use tokio::sync::Mutex;
 
 use crate::app::atomic_file;
 use crate::app::brand::{SERVICE_BASE_URL, SERVICE_NAME};
+use crate::app::desktop_models::DesktopProvider;
 use crate::app::orange_api::{LoginOutcome, OrangeApiClient, OrangeError, OrangeProxy, TokenPair};
 use crate::app::orange_session_origin::{normalize_service_root, remembered_origin_matches};
 
 pub use crate::app::orange_api::{RawApiKey, RawGroup};
+mod desktop;
 pub mod submission_ai;
 
 const REFRESH_EARLY: Duration = Duration::from_secs(30);
@@ -55,6 +57,8 @@ pub struct OrangeKeyView {
     pub id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_gpt_group: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_provider: Option<DesktopProvider>,
     pub name: String,
     pub group_name: String,
     pub masked_key: String,
@@ -492,6 +496,7 @@ impl OrangeSessionService {
                     state.image_bindings.insert(key.id, group_id);
                     items.push(OrangeKeyView {
                         is_gpt_group: Some(true),
+                        desktop_provider: None,
                         ..project_key(key, None, now)
                     });
                 }
@@ -875,6 +880,7 @@ fn project_key(key: &RawApiKey, local_key: Option<&str>, now: i64) -> OrangeKeyV
     OrangeKeyView {
         id: key.id,
         is_gpt_group: None,
+        desktop_provider: Some(key.desktop_provider()),
         name: key.name.clone(),
         group_name: key
             .group
@@ -929,6 +935,7 @@ mod tests {
     fn key(status: &str, group_status: &str, quota: f64, used: f64) -> RawApiKey {
         RawApiKey {
             id: 1,
+            user_id: Some(7),
             group_id: Some(1),
             key: "sk-1234567890".into(),
             name: "Primary".into(),
@@ -943,6 +950,8 @@ mod tests {
                 platform: "openai".into(),
                 status: group_status.into(),
                 allow_image_generation: Some(true),
+                claude_code_only: None,
+                fallback_group_id: None,
             }),
         }
     }
@@ -1197,7 +1206,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    async fn image_session(server: &MockServer) -> OrangeSessionService {
+    pub(super) async fn mock_session(server: &MockServer) -> OrangeSessionService {
         let service = OrangeSessionService::for_test(
             std::env::temp_dir().join(format!("orange-image-{}.json", uuid::Uuid::new_v4())),
             Arc::new(MemoryTokenStore::default()),
@@ -1217,7 +1226,7 @@ mod tests {
         use serde_json::json;
 
         let server = MockServer::start_async().await;
-        let service = image_session(&server).await;
+        let service = mock_session(&server).await;
         let entry = |id, platform, image| {
             json!({
                 "id":id, "name":"GPT", "group_id":10, "key":format!("test-secret-{id}"),
@@ -1282,6 +1291,7 @@ mod tests {
         assert_eq!(keys.items.len(), 1);
         assert_eq!(keys.items[0].id, 1);
         assert_eq!(keys.items[0].is_gpt_group, Some(true));
+        assert!(keys.items[0].desktop_provider.is_none());
         assert_eq!(keys.image_groups_incomplete, Some(true));
         assert_eq!(
             service.image_key(2).await.unwrap_err(),

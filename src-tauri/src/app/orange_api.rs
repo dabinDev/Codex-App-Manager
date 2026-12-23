@@ -7,6 +7,8 @@ use thiserror::Error;
 
 use crate::app::brand::SERVICE_BASE_URL;
 
+mod desktop;
+
 pub const ORANGE_BASE_URL: &str = SERVICE_BASE_URL;
 pub const ORANGE_API_PREFIX: &str = "/api/v1";
 const USER_AGENT: &str = "CodexAppManager/0.5 OrangeAPI";
@@ -174,11 +176,14 @@ pub struct RawGroup {
     pub platform: String,
     pub status: String,
     pub allow_image_generation: Option<bool>,
+    pub claude_code_only: Option<bool>,
+    pub fallback_group_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawApiKey {
     pub id: u64,
+    pub user_id: Option<u64>,
     pub group_id: Option<u64>,
     pub key: String,
     pub name: String,
@@ -204,7 +209,7 @@ pub struct KeyPage {
 pub struct OrangeApiClient {
     base_url: String,
     client: Client,
-    submission_writes: Client,
+    no_redirect: Client,
     pub(crate) supports_submission_ai: bool,
 }
 
@@ -263,7 +268,7 @@ impl OrangeApiClient {
             id: u64,
         }
         let response = self
-            .submission_writes
+            .no_redirect
             .post(self.url("/keys"))
             .bearer_auth(token)
             .header("Idempotency-Key", intent)
@@ -281,7 +286,7 @@ impl OrangeApiClient {
         payload: &serde_json::Value,
     ) -> Result<super::orange_session::submission_ai::CreativeResult, OrangeError> {
         let response = self
-            .submission_writes
+            .no_redirect
             .post(self.url("/studio/generate"))
             .bearer_auth(token)
             // Studio allows 180s upstream and 10s for archiving after model resolution.
@@ -346,7 +351,7 @@ impl OrangeApiClient {
             .configure(builder())?
             .build()
             .map_err(|_| OrangeError::Network)?;
-        let submission_writes = proxy
+        let no_redirect = proxy
             .configure(
                 builder()
                     .retry(reqwest::retry::never())
@@ -357,7 +362,7 @@ impl OrangeApiClient {
         Ok(Self {
             base_url,
             client,
-            submission_writes,
+            no_redirect,
             supports_submission_ai: deployment == "https://tomato.beinai.cc",
         })
     }

@@ -7,6 +7,7 @@ pub mod codex_provider;
 pub mod codex_inspection;
 pub mod config_inspection;
 pub mod codex_model_config;
+pub mod desktop_models;
 pub mod model_catalog;
 pub mod opencodex;
 pub mod codex_self_update;

@@ -25,11 +25,7 @@ vi.mock("../../../services/managerApi", async (importOriginal) => {
   };
 });
 
-type TraeCodeManagerApi = typeof managerApi & {
-  apiConfigTraeCodeModels: (keyId: number) => Promise<string[]>;
-};
-
-const api = managerApi as TraeCodeManagerApi;
+const api = vi.mocked(managerApi);
 
 const KEY: ApiConfigKey = {
   id: 7,
@@ -43,19 +39,21 @@ const KEY: ApiConfigKey = {
   actionable: true,
   enabled: false,
 };
+const GPT_KEY: ApiConfigKey = { ...KEY, name: "GPT key", groupName: "GPT", desktopProvider: "openai" };
 
 describe("ModelImportSheet", () => {
   beforeEach(() => {
     localStorage.setItem("cam.lang", "en");
-    vi.mocked(managerApi.apiConfigModels).mockReset().mockResolvedValue(["gpt-5.5"]);
-    api.apiConfigTraeCodeModels = vi.fn().mockResolvedValue([
-      "grok-4",
-      "gemini-2.5-pro",
-      "claude-sonnet-4",
-    ]);
+    vi.clearAllMocks();
+    api.apiConfigModels.mockReset().mockResolvedValue({ models: ["gpt-5.5"], recommended: ["gpt-5.5"] });
+    api.apiConfigTraeCodeModels.mockReset().mockResolvedValue({
+      models: ["grok-4", "grok-3"], recommended: ["grok-4"],
+    });
   });
 
-  it("loads TraeCode models from the selected key instead of the Codex GPT catalog", async () => {
+  it("preselects each provider's recommended TraeCode models and can return to those choices", async () => {
+    const recommended = ["grok-4", "gemini-2.5-pro", "claude-sonnet-4"];
+    api.apiConfigTraeCodeModels.mockResolvedValueOnce({ models: [...recommended, "grok-3"], recommended });
     render(
       <ThemeProvider>
         <I18nProvider>
@@ -76,15 +74,60 @@ describe("ModelImportSheet", () => {
     await waitFor(() => expect(api.apiConfigTraeCodeModels).toHaveBeenCalledWith(KEY.id));
     expect(managerApi.apiConfigModels).not.toHaveBeenCalled();
     const user = userEvent.setup();
+    for (const model of recommended) expect(screen.getByRole("checkbox", { name: model })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "grok-3" })).not.toBeChecked();
     await user.click(screen.getByRole("checkbox", { name: "grok-4" }));
+    await user.click(screen.getByRole("checkbox", { name: "grok-3" }));
     await user.type(screen.getByRole("searchbox"), "sonnet");
     expect(screen.queryByRole("checkbox", { name: "grok-4" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Selected only/ }));
     expect(screen.getByRole("searchbox")).toHaveValue("");
-    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-    expect(screen.getByRole("checkbox", { name: "grok-4" })).toBeChecked();
-    await user.click(screen.getByRole("button", { name: /Selected only/ }));
     expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+    expect(screen.getByRole("checkbox", { name: "grok-3" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Restore recommendations" }));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(4);
+    for (const model of recommended) expect(screen.getByRole("checkbox", { name: model })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "grok-3" })).not.toBeChecked();
+  });
+
+  it.each(["codex", "traecode", "workbuddy"] as const)("never fetches or offers an import for a video key in %s", (destination) => {
+    api.apiConfigWorkBuddyModels.mockResolvedValue([]);
+    render(<ThemeProvider><I18nProvider>
+      <ModelImportSheet destination={destination} apiKey={{ ...KEY, desktopProvider: "media" }} onClose={vi.fn()} onCodexReport={vi.fn()} />
+    </I18nProvider></ThemeProvider>);
+    expect(api.apiConfigModels).not.toHaveBeenCalled();
+    expect(api.apiConfigTraeCodeModels).not.toHaveBeenCalled();
+    expect(api.apiConfigWorkBuddyModels).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps an unranked catalog available for manual selection", async () => {
+    api.apiConfigTraeCodeModels.mockResolvedValueOnce({ models: ["custom-chat"], recommended: [] });
+    const user = userEvent.setup();
+    render(<ThemeProvider><I18nProvider>
+      <ModelImportSheet destination="traecode" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+    </I18nProvider></ThemeProvider>);
+    const manual = await screen.findByRole("checkbox", { name: "custom-chat" });
+    expect(manual).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Restore recommendations" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Review TraeCode import" })).toBeDisabled();
+    await user.click(manual);
+    expect(screen.getByRole("button", { name: "Review TraeCode import" })).toBeEnabled();
+  });
+
+  it("requires a new review when restoring recommended models after a TRAE probe", async () => {
+    api.apiConfigProbeTraeCode.mockResolvedValueOnce({ installed: true, running: true, cdpReady: true, restartRequired: false });
+    const user = userEvent.setup();
+    render(<ThemeProvider><I18nProvider>
+      <ModelImportSheet destination="traecode" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+    </I18nProvider></ThemeProvider>);
+    await user.click(await screen.findByRole("checkbox", { name: "grok-3" }));
+    await user.click(screen.getByRole("button", { name: "Review TraeCode import" }));
+    expect(await screen.findByRole("button", { name: "Import to TraeCode" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Restore recommendations" }));
+    expect(screen.getByRole("button", { name: "Review TraeCode import" })).toBeEnabled();
+    expect(screen.getByRole("checkbox", { name: "grok-3" })).not.toBeChecked();
+    expect(api.apiConfigImportTraeCode).not.toHaveBeenCalled();
   });
 
   it("clears stale TraeCode confirmation on failure and checks again before allowing a restart", async () => {
@@ -105,7 +148,7 @@ describe("ModelImportSheet", () => {
       </I18nProvider></ThemeProvider>,
     );
     const selection = await screen.findByRole("checkbox", { name: "grok-4" });
-    await user.click(selection);
+    expect(selection).toBeChecked();
     const review = screen.getByRole("button", { name: "查看 TraeCode 导入" });
     await user.click(review);
     expect(write).not.toHaveBeenCalled();
@@ -138,7 +181,7 @@ describe("ModelImportSheet", () => {
         <ModelImportSheet destination="traecode" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
       </I18nProvider></ThemeProvider>,
     );
-    await user.click(await screen.findByRole("checkbox", { name: "grok-4" }));
+    expect(await screen.findByRole("checkbox", { name: "grok-4" })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "Review TraeCode import" }));
     const confirmation = screen.getByRole("alert");
     expect(confirmation).toHaveTextContent(action);
@@ -263,6 +306,9 @@ describe("ModelImportSheet", () => {
   });
 
   it("includes deleted, uncertain and skipped TRAE models in partial reports", async () => {
+    api.apiConfigTraeCodeModels.mockResolvedValueOnce({
+      models: ["grok-4", "gemini-2.5-pro", "claude-sonnet-4"], recommended: ["grok-4"],
+    });
     localStorage.setItem("cam.lang", "zh-CN");
     vi.mocked(managerApi.apiConfigProbeTraeCode)
       .mockResolvedValueOnce({ installed: true, running: true, cdpReady: true, restartRequired: false });
@@ -287,9 +333,10 @@ describe("ModelImportSheet", () => {
 
   it.each(["codex", "traecode"] as const)("pages a 257-model %s catalog and permits a subset from its last page", async (destination) => {
     const ids = Array.from({ length: 257 }, (_, i) => "gpt-5.4-" + i);
-    vi.mocked(destination === "codex" ? api.apiConfigModels : api.apiConfigTraeCodeModels).mockResolvedValueOnce(ids);
+    vi.mocked(destination === "codex" ? api.apiConfigModels : api.apiConfigTraeCodeModels)
+      .mockResolvedValueOnce({ models: ids, recommended: [ids[0]] });
     render(<ThemeProvider><I18nProvider>
-      <ModelImportSheet destination={destination} apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+      <ModelImportSheet destination={destination} apiKey={GPT_KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
     </I18nProvider></ThemeProvider>);
     const search = await screen.findByRole("searchbox");
     expect(screen.queryByRole("checkbox", { name: ids[256] })).toBeNull();
@@ -309,28 +356,39 @@ describe("ModelImportSheet", () => {
     }
   });
 
-  it("shows only GPT models in the Codex model selector", async () => {
-    vi.mocked(managerApi.apiConfigModels).mockResolvedValue(["gpt-6.1-sol", "gpt-5.5", "grok-3", "gemini-2.5-pro", "claude-sonnet-4"]);
+  it("keeps only checked GPT models in the Codex default selector and submitted catalog", async () => {
+    api.apiConfigModels.mockResolvedValue({
+      models: ["gpt-6.1-sol", "gpt-5.5", "grok-3", "gemini-2.5-pro", "claude-sonnet-4"],
+      recommended: ["gpt-6.1-sol"],
+    });
     render(
       <ThemeProvider><I18nProvider>
-        <ModelImportSheet destination="codex" apiKey={KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+        <ModelImportSheet destination="codex" apiKey={GPT_KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
       </I18nProvider></ThemeProvider>,
     );
     const selector = await screen.findByRole("combobox");
-    expect(managerApi.apiConfigModels).toHaveBeenCalledWith(KEY.id, true);
+    expect(managerApi.apiConfigModels).toHaveBeenCalledWith(KEY.id);
     expect(selector).toHaveValue("gpt-6.1-sol");
     const user = userEvent.setup();
+    const older = screen.getByRole("checkbox", { name: "gpt-5.5" });
+    expect(older).not.toBeChecked();
+    expect(screen.queryByRole("option", { name: "gpt-5.5" })).toBeNull();
+    await user.click(older);
     await user.selectOptions(selector, "gpt-5.5");
-    expect(screen.getByRole("radio", { name: "gpt-5.5" })).toBeChecked();
-    await user.click(screen.getByRole("radio", { name: "gpt-6.1-sol" }));
+    expect(selector).toHaveValue("gpt-5.5");
+    await user.click(older);
     expect(selector).toHaveValue("gpt-6.1-sol");
-    await user.click(screen.getByRole("radio", { name: "gpt-5.5" }));
+    await user.click(screen.getByRole("checkbox", { name: "gpt-6.1-sol" }));
+    expect(selector).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: /If Codex is running/ }));
+    expect(screen.getByRole("button", { name: "Back up and replace" })).toBeDisabled();
+    await user.click(older);
+    expect(selector).toHaveValue("gpt-5.5");
     for (const model of ["grok-3", "gemini-2.5-pro", "claude-sonnet-4"]) {
       expect(screen.queryByText(model)).not.toBeInTheDocument();
     }
     expect(api.apiConfigTraeCodeModels).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByRole("button", { name: "Back up and replace" }));
-    expect(managerApi.apiConfigImportCodex).toHaveBeenCalledWith(KEY.id, ["gpt-6.1-sol", "gpt-5.5"], "gpt-5.5");
+    expect(managerApi.apiConfigImportCodex).toHaveBeenCalledWith(KEY.id, ["gpt-5.5"], "gpt-5.5");
   });
 });

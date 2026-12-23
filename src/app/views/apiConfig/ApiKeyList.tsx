@@ -12,7 +12,7 @@ import { Icon } from "../../icons";
 import { useI18n, type TKey } from "../../i18n";
 import { currentPlatform } from "../../platform";
 import { apiConfigErrorText, apiConfigWarningText } from "./errors";
-import { ModelImportSheet } from "./ModelImportSheet";
+import { isGptModel, ModelImportSheet, supportsModelImport } from "./ModelImportSheet";
 import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
 
 const PAGE_SIZE = 20;
@@ -104,14 +104,19 @@ export function ApiKeyList({
   // Never show an unverified key, including while a refreshed list is loading.
   const discovery = codexDiscovery?.source === keys.items ? codexDiscovery : null;
   const codexModels = discovery?.models ?? NO_MODELS;
+  const compatibleKeys = useMemo(
+    () => keys.items.filter(key => supportsModelImport(key, destination)),
+    [destination, keys.items],
+  );
   const codexLoading = destination === "codex" && !keys.stale
-    && keys.items.some((key) => key.actionable) && (discovery == null || discovery.loading);
+    && compatibleKeys.some((key) => key.actionable) && (discovery == null || discovery.loading);
   const destinationKeys = useMemo(
     () => destination === "codex"
-      ? keys.items.filter((key) => (codexModels[key.id]?.length ?? 0) > 0)
-      : keys.items,
-    [destination, keys.items, codexModels],
+      ? compatibleKeys.filter((key) => (codexModels[key.id]?.length ?? 0) > 0)
+      : compatibleKeys,
+    [destination, compatibleKeys, codexModels],
   );
+  const activeImport = modelImportKey && !keys.stale && destinationKeys.includes(modelImportKey) ? modelImportKey : null;
   const query = keySearch.trim().toLowerCase();
   const groups = [...new Set(destinationKeys.map(key => key.groupName).filter(Boolean))];
   const statuses = [...new Set(destinationKeys.map(key => key.status))];
@@ -166,7 +171,7 @@ export function ApiKeyList({
     void (async () => {
       // The backend serializes session operations. Keep only one discovery in
       // flight so queued foreground actions can run between keys.
-      for (const key of keys.items) {
+      for (const key of compatibleKeys) {
         if (cancelled) return;
         if (!key.actionable) continue;
         // Effect cleanup cannot cancel an IPC request already sent to Rust.
@@ -179,13 +184,13 @@ export function ApiKeyList({
         const settled = request.then(() => undefined, () => undefined);
         discoveryInFlight.current = settled;
         try {
-          const models = await request;
+          const { models } = await request;
           if (!cancelled) {
             setCodexDiscovery((current) => current && ({
               ...current,
               models: {
                 ...current.models,
-                [key.id]: models.filter((model) => model.trim().toLowerCase().startsWith("gpt-")),
+                [key.id]: models.filter(isGptModel),
               },
             }));
           }
@@ -201,7 +206,7 @@ export function ApiKeyList({
       if (!cancelled) setCodexDiscovery((current) => current && ({...current, loading: false}));
     })();
     return () => { cancelled = true; };
-  }, [destination, keys.stale, keys.items]);
+  }, [destination, keys.stale, keys.items, compatibleKeys]);
 
   const clearFilters = () => {
     setKeySearch("");
@@ -213,6 +218,7 @@ export function ApiKeyList({
   const chooseDestination = (next: ApiConfigDestination) => {
     if (next === destination) return;
     setInspectionKey(null);
+    setModelImportKey(null);
     setDestination(next);
     clearFilters();
   };
@@ -515,7 +521,7 @@ export function ApiKeyList({
                     <button
                       className="btn api-key-main"
                       type="button"
-                      disabled={keys.stale || !key.actionable || modelImportKey != null}
+                      disabled={keys.stale || !key.actionable || activeImport != null}
                       onClick={() => setModelImportKey(key)}
                     >
                       <Icon name={destination === "codex" ? "wrench" : "download"} />
@@ -554,10 +560,10 @@ export function ApiKeyList({
         />
       )}
 
-      {modelImportKey ? (
+      {activeImport ? (
         <ModelImportSheet
           destination={destination}
-          apiKey={modelImportKey}
+          apiKey={activeImport}
           onClose={() => setModelImportKey(null)}
           onCodexReport={(keyId, report) => {
             setActionError(null);
