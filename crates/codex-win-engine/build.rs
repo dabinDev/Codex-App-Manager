@@ -35,6 +35,10 @@ fn main() {
             "-o",
         ])
         .arg(output);
+    // The standalone GNU link can retain several MiB of DWARF from libstd.
+    if !target.ends_with("-msvc") {
+        rustc.args(["-C", "strip=symbols"]);
+    }
     // Embed the icon so shortcuts and taskbar pins that point at this stub
     // (it has no icon of its own otherwise) still show the Codex icon.
     rustc.arg("-C").arg(format!("link-arg={}", resource.display()));

@@ -617,7 +617,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "codex-app-manager"
-version = "0.5.30"
+version = "0.6.1"
 dependencies = [
  "base64 0.23.1",
  "codex-archive",
@@ -711,16 +711,19 @@ dependencies = [
 name = "codex-win-engine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "codex-archive",
  "libc",
  "log",
  "roxmltree",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "uuid",
  "windows 0.101.0",
+ "windows-registry 0.6.1",
  "windows-sys 0.101.0",
  "zip",
 ]

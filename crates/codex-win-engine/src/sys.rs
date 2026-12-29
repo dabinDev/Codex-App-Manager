@@ -372,6 +372,17 @@ fn registered_msix_launch_alias(value: &serde_json::Value) -> Result<&'static st
     ))
 }
 
+/// Desktop relaunch decisions must ignore standalone Skydive and its CLI.
+/// The update close gate still accounts for all processes under the root.
+pub fn codex_desktop_running_for_root(root: &Path) -> Result<bool, EngineError> {
+    crate::windows_process::codex_gui_running_for_root(root)
+}
+
+#[cfg(windows)]
+pub fn close_desktop_for_root(timeout_secs: u64, root: &Path) -> Result<(), EngineError> {
+    crate::windows_process::close_desktop_for_root(timeout_secs, root)
+}
+
 pub fn codex_session_running_for_root(root: &Path) -> Result<bool, EngineError> {
     crate::windows_process::codex_session_running_for_root(root)
 }
@@ -414,6 +425,16 @@ pub struct MsixSideloadReport {
     pub installed: Option<InstalledWindowsCodex>,
     pub fallback_recommended: bool,
     pub raw_error: Option<String>,
+}
+
+impl MsixSideloadReport {
+    pub fn requires_admin(&self) -> bool {
+        !self.success
+            && [Some(self.message.as_str()), self.raw_error.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.to_ascii_lowercase().contains("0x80073d28"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -766,7 +787,7 @@ fn parse_registered_msix_package_full_name(output: &str) -> Result<Option<String
 pub fn registered_msix_package_full_name() -> Result<Option<String>, EngineError> {
     let script = format!(
         r#"
-$p = Get-AppxPackage -Name {name} -ErrorAction SilentlyContinue |
+$p = Get-AppxPackage -Name {name} -ErrorAction Stop |
   Sort-Object -Property Version -Descending |
   Select-Object -First 1
 if ($null -eq $p) {{
@@ -1486,7 +1507,7 @@ try {{
     success = $false
     message = [string]$_.Exception.Message
     fallbackRecommended = $true
-    rawError = [string]$_
+    rawError = ('0x{{0:X8}} {{1}}' -f $_.Exception.HResult, [string]$_)
     installed = $null
   }} | ConvertTo-Json -Compress -Depth 4
 }}
@@ -1539,6 +1560,9 @@ pub fn install_msix_sideload_with_observer(
         .map_err(|e| EngineError::Install(format!("parse Add-AppxPackage result: {e}")))?;
     if let Some(installed) = report.installed.take() {
         report.installed = Some(prefer_codex_app_version(installed));
+    }
+    if report.requires_admin() {
+        report.fallback_recommended = false;
     }
     if report.success {
         let path_display = path.display();
@@ -1757,6 +1781,23 @@ pub fn precheck_msix_dependencies(_path: &Path) -> MsixDependencyPrecheck {
 
 #[cfg(windows)]
 pub fn remove_msix_package() -> Result<MsixRemoveReport, EngineError> {
+    remove_registered_msix(None)
+}
+
+/// A failed migration can undo only its own new registration. Never remove
+/// another build if Windows Update or the Store raced the health check.
+#[cfg(windows)]
+pub fn remove_exact_msix_package(target: &str) -> Result<MsixRemoveReport, EngineError> {
+    remove_registered_msix(Some(target))
+}
+
+#[cfg(not(windows))]
+pub fn remove_exact_msix_package(_target: &str) -> Result<MsixRemoveReport, EngineError> {
+    remove_msix_package()
+}
+
+#[cfg(windows)]
+fn remove_registered_msix(target: Option<&str>) -> Result<MsixRemoveReport, EngineError> {
     let package = crate::OPENAI_PACKAGE_IDENTITY;
     log::info!("remove MSIX package package={package}");
     let script = format!(
@@ -1782,7 +1823,12 @@ pub fn remove_msix_package() -> Result<MsixRemoveReport, EngineError> {
 	  }}
 	}}
 	try {{
-	  $packages = Get-AppxPackage -Name {name} -ErrorAction SilentlyContinue
+	  $expected = {expected}
+	  $packages = @(Get-AppxPackage -Name {name} -ErrorAction Stop)
+	  if ($expected -and $packages.Count -gt 0 -and
+	      ($packages.Count -ne 1 -or $packages[0].PackageFullName -ne $expected)) {{
+	    throw 'Registered Codex package changed before removal'
+	  }}
 	  if (-not $packages) {{
 	    Add-ResidualNotes
 	    @{{
@@ -1812,7 +1858,8 @@ pub fn remove_msix_package() -> Result<MsixRemoveReport, EngineError> {
 	  }} | ConvertTo-Json -Compress
 	}}
 "#,
-        name = ps_quote(crate::OPENAI_PACKAGE_IDENTITY)
+        name = ps_quote(crate::OPENAI_PACKAGE_IDENTITY),
+        expected = ps_nullable(target),
     );
     let json = run_powershell_json_with_limits(&script, RunLimits::install())
         .map_err(|e| EngineError::Install(format!("run Remove-AppxPackage: {}", e.message())))?;
@@ -2513,81 +2560,111 @@ pub fn launch_codex_with_options(
     installed: &InstalledWindowsCodex,
     options: LaunchOptions<'_>,
 ) -> Result<(), EngineError> {
-    let arguments = effective_launch_arguments(options)?;
     let environment = parse_launch_environment(options.additional_environment)?;
     if installed.source == "portable" {
-        let root = Path::new(&installed.path);
-        if is_msix_package_path(root) {
-            return Err(EngineError::Io(
-                "MSIX package storage cannot be launched as a portable installation; re-check the installed Codex".to_string(),
-            ));
-        }
-        let exe = crate::portable::installed_app_exe(root).ok_or_else(|| {
-            EngineError::Io(format!(
-                "no app entry executable (ChatGPT.exe / Codex.exe) in {}",
-                root.display()
-            ))
-        })?;
-        // CREATE_NO_WINDOW only suppresses a console flash; the GUI still shows.
-        // Require a short liveness window so an immediate crash is reported as a
-        // launch failure instead of a silent no-op.
-        crate::portable::repair_portable_launch_entry(root)?;
-        let mut command = crate::portable::portable_launch_command(&exe)?;
-        if environment.is_empty() && options.disable_codex_self_updates {
-            command.env(CODEX_SELF_UPDATE_ENV_KEY, CODEX_SELF_UPDATE_ENV_DISABLED);
-        }
-        append_raw_launch_arguments(&mut command, &arguments)?;
-        let was_running = if environment.is_empty() {
-            // Only an active GUI entry makes this a warm activation; background
-            // sandbox services or CLI helpers must still follow cold self-relaunch
-            // startup. Default to `true` on snapshot failure so cleanup never
-            // closes an unknown existing user session.
-            crate::windows_process::codex_gui_running_for_root(root).unwrap_or(true)
-        } else {
-            ensure_fresh_codex_launch(root)?;
-            apply_configured_launch_environment(
-                &mut command,
-                &environment,
-                options.disable_codex_self_updates,
-            );
-            false
-        };
-        match crate::process::spawn_and_check_startup_for_root(
-            command,
-            (!was_running).then_some(root),
-            PORTABLE_LIVENESS_WINDOW,
-            PORTABLE_STARTUP_WINDOW,
-            crate::app_version::requires_portable_cli(root),
-        ) {
-            Ok(LivenessResult::Survived { child }) => {
-                std::mem::forget(child);
-                Ok(())
-            }
-            Ok(LivenessResult::SurvivedReplacement) => Ok(()),
-            Ok(LivenessResult::ExitedEarly { code })
-                if portable_activation_succeeded(root, was_running, code) =>
-            {
-                Ok(())
-            }
-            Ok(LivenessResult::ExitedEarly { code }) => Err(EngineError::Io(format!(
-                "Codex exited immediately after launch (exit={})",
-                code.map(|c| c.to_string())
-                    .unwrap_or_else(|| "signal".to_string())
-            ))),
-            Err(err) => Err(EngineError::Io(format!("launch Codex: {}", err.message()))),
-        }
+        launch_portable(
+            installed,
+            options,
+            environment,
+            || true,
+            |_| Ok(|_: &std::process::Child| {}),
+        )
+        .map(drop)
     } else {
         if options.disable_codex_self_updates {
             log::debug!(
                 "launching MSIX Codex with updater disabled via persisted user environment"
             );
         }
+        let arguments = effective_launch_arguments(options)?;
         launch_msix_app_with_arguments(
             installed,
             &arguments,
             &environment,
             options.disable_codex_self_updates,
         )
+    }
+}
+
+// Only a fresh launch can inherit private handles. Return the actual process
+// handle, never a guessed PID after an activation or a self-relaunch.
+pub(crate) fn launch_portable<F: FnOnce(&std::process::Child)>(
+    installed: &InstalledWindowsCodex,
+    options: LaunchOptions<'_>,
+    environment: BTreeMap<String, String>,
+    requested: impl Fn() -> bool,
+    prepare: impl FnOnce(&mut std::process::Command) -> Result<F, EngineError>,
+) -> Result<Option<std::process::Child>, EngineError> {
+    let arguments = effective_launch_arguments(options)?;
+    let root = Path::new(&installed.path);
+    if is_msix_package_path(root) {
+        return Err(EngineError::Io(
+                "MSIX package storage cannot be launched as a portable installation; re-check the installed Codex".to_string(),
+            ));
+    }
+    let exe = crate::portable::installed_app_exe(root).ok_or_else(|| {
+        EngineError::Io(format!(
+            "no app entry executable (ChatGPT.exe / Codex.exe) in {}",
+            root.display()
+        ))
+    })?;
+    // CREATE_NO_WINDOW only suppresses a console flash; the GUI still shows.
+    // Require a short liveness window so an immediate crash is reported as a
+    // launch failure instead of a silent no-op.
+    let check_request = || {
+        requested()
+            .then_some(())
+            .ok_or_else(|| EngineError::Io("Manager cancelled the portable launch".into()))
+    };
+    check_request()?;
+    crate::portable::repair_portable_launch_entry(root)?;
+    let mut command = crate::portable::portable_launch_command(&exe)?;
+    if environment.is_empty() && options.disable_codex_self_updates {
+        command.env(CODEX_SELF_UPDATE_ENV_KEY, CODEX_SELF_UPDATE_ENV_DISABLED);
+    }
+    let was_running = if environment.is_empty() {
+        // Only an active GUI entry makes this a warm activation; background
+        // sandbox services or CLI helpers must still follow cold self-relaunch
+        // startup. Default to `true` on snapshot failure so cleanup never
+        // closes an unknown existing user session.
+        crate::windows_process::codex_gui_running_for_root(root).unwrap_or(true)
+    } else {
+        ensure_fresh_codex_launch(root)?;
+        apply_configured_launch_environment(
+            &mut command,
+            &environment,
+            options.disable_codex_self_updates,
+        );
+        false
+    };
+    let attached = (!was_running).then(|| prepare(&mut command)).transpose()?;
+    append_raw_launch_arguments(&mut command, &arguments)?;
+    check_request()?;
+    match crate::process::spawn_and_observe_startup_for_root(
+        command,
+        (!was_running).then_some(root),
+        PORTABLE_LIVENESS_WINDOW,
+        PORTABLE_STARTUP_WINDOW,
+        crate::app_version::requires_portable_cli(root),
+        |child| {
+            if let Some(attach) = attached {
+                attach(child);
+            }
+        },
+    ) {
+        Ok(LivenessResult::Survived { child }) => Ok(Some(child)),
+        Ok(LivenessResult::SurvivedReplacement) => Ok(None),
+        Ok(LivenessResult::ExitedEarly { code })
+            if portable_activation_succeeded(root, was_running, code) =>
+        {
+            Ok(None)
+        }
+        Ok(LivenessResult::ExitedEarly { code }) => Err(EngineError::Io(format!(
+            "Codex exited immediately after launch (exit={})",
+            code.map(|c| c.to_string())
+                .unwrap_or_else(|| "signal".to_string())
+        ))),
+        Err(err) => Err(EngineError::Io(format!("launch Codex: {}", err.message()))),
     }
 }
 
@@ -3037,6 +3114,39 @@ mod tests {
         registered_msix_launch_alias, remote_debugging_arguments, BLOCKED_LAUNCH_ENV_NAMES,
         CODEX_SELF_UPDATE_ENV_KEY, MANAGER_MANAGED_ENV_NAMES, MAX_LAUNCH_ENVIRONMENT_BYTES,
     };
+
+    #[test]
+    fn packaged_service_admin_failure_checks_both_powershell_fields() {
+        let mut response = super::MsixSideloadReport {
+            success: false,
+            message: "安装失败".into(),
+            installed: None,
+            fallback_recommended: true,
+            raw_error: Some("0x80073d28 Add-AppxPackage".into()),
+        };
+        assert!(response.requires_admin());
+        response.raw_error = None;
+        response.message = "Deployment failed with HRESULT: 0x80073D28".into();
+        assert!(response.requires_admin());
+        response.message = "0x80073D27".into();
+        assert!(!response.requires_admin());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn packaged_service_permission_error_survives_powershell_serialization() {
+        let production = install_msix_script(std::path::Path::new(r"C:\stage\Codex.msix"));
+        let mock = r#"
+function Add-AppxPackage {
+  [CmdletBinding()]
+  param([string]$Path)
+  throw [System.Runtime.InteropServices.COMException]::new('Administrator required', [int]0x80073D28)
+}
+"#;
+        let json = run_powershell_json(&format!("{mock}\n{production}")).unwrap();
+        let report: MsixSideloadReport = serde_json::from_str(&json).unwrap();
+        assert!(report.requires_admin(), "{json}");
+    }
 
     #[test]
     fn launch_environment_preserves_original_case_and_values() {

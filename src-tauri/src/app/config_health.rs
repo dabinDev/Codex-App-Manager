@@ -32,6 +32,12 @@ pub struct StoreLoadHealth {
 }
 
 impl StoreLoadHealth {
+    /// A recovered backup can predate an opt-out. A newer schema can also
+    /// deserialize successfully while silently defaulting unknown preferences.
+    pub fn is_reliable(&self) -> bool {
+        self.status == ConfigStatus::Ok && self.detail.is_none() && self.unknown_source.is_none()
+    }
+
     pub fn ok() -> Self {
         Self::default()
     }
@@ -69,6 +75,7 @@ pub struct ConfigHealth {
     pub settings_backup_available: bool,
     /// True when `provenance.json.bak` exists and can be restored.
     pub provenance_backup_available: bool,
+    pub shortcut_sync_pending: bool,
 }
 
 impl ConfigHealth {
@@ -85,6 +92,7 @@ impl ConfigHealth {
             detail: (!detail.is_empty()).then_some(detail),
             settings_backup_available: settings.backup_available,
             provenance_backup_available: provenance.backup_available,
+            shortcut_sync_pending: false,
         }
     }
 

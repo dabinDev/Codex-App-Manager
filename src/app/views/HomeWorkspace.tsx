@@ -56,6 +56,7 @@ interface DeviceProps {
 interface HomeInstallationDetailsProps {
   installedPath?: string | null;
   showInstalled: boolean;
+  installMethod?: string | null;
   version?: string | null;
   latestVersion?: string | null;
   releaseDate?: string | null;
@@ -82,7 +83,7 @@ export function HomeDevice({ platform, architecture, source, onOpenSettings, set
 }
 
 export function HomeInstallationDetails({
-  installedPath, showInstalled, version, latestVersion, releaseDate, latestReleaseDate, updateSize,
+  installedPath, showInstalled, installMethod, version, latestVersion, releaseDate, latestReleaseDate, updateSize,
 }: HomeInstallationDetailsProps) {
   const { t, lang } = useI18n();
   const rows = [
@@ -91,6 +92,7 @@ export function HomeInstallationDetails({
     { label: t("home.updateSize"), value: updateSize, format: "latest" },
     { label: t("home.currentVersion"), value: version, format: "version" },
     { label: t("home.releaseDate"), value: releaseDate, format: "" },
+    { label: t("settings.windows.header"), value: installMethod, format: "" },
     { label: t("home.installLocation"), value: installedPath, format: "path" },
   ];
 
@@ -102,7 +104,7 @@ export function HomeInstallationDetails({
         {rows.map(({ label, value, format }) => value ? (
           <div key={label + format}>
             <dt>{label}</dt>
-            <dd className={format}>{value}</dd>
+            <dd className={format} title={format === "path" ? value : undefined}>{value}</dd>
           </div>
         ) : null)}
       </dl>

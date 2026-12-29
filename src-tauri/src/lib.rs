@@ -827,6 +827,30 @@ pub fn run() {
         std::process::exit(exit_code);
     }
     #[cfg(target_os = "windows")]
+    if let Some(mode) = std::env::args_os()
+        .nth(1)
+        .filter(|arg| arg == "--release-codex-shortcuts" || arg == "--sync-codex-shortcuts")
+    {
+        let previous = std::env::args_os().nth(2).map(std::path::PathBuf::from);
+        if app::win_update::installer_shortcuts(
+            mode == "--sync-codex-shortcuts",
+            previous.as_deref(),
+        )
+        .is_err()
+        {
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == app::skydive_controls::MODE)
+    {
+        app::skydive_controls::serve();
+        return;
+    }
+    #[cfg(target_os = "windows")]
     if windows_shortcut::handle_cli() {
         return;
     }
@@ -950,6 +974,7 @@ fn run_tauri_app() {
             commands::get_config_health,
             commands::restore_config_backup,
             commands::reset_config,
+            commands::retry_config_shortcuts,
             commands::retry_ancillary,
             commands::begin_operation,
             commands::arm_destructive,
@@ -1003,6 +1028,7 @@ fn run_tauri_app() {
             commands::win_pick_existing_install,
             commands::win_adopt_path,
             commands::win_launch_codex,
+            commands::win_launch_skydive,
             commands::win_perform_update,
             commands::win_install_historical_release,
             commands::win_uninstall,
@@ -1090,6 +1116,12 @@ fn run_tauri_app() {
                         summary.removed,
                         summary.failed
                     );
+                }
+                // Share the startup gate and operation lock, but keep retries
+                // behind pending transactions. Launch paths also recover inline.
+                #[cfg(target_os = "windows")]
+                if crate::app::paths::uses_production_data_dir() {
+                    crate::app::win_update::recover_skydive_environment(&operations);
                 }
                 #[cfg(target_os = "windows")]
                 windows_shortcut::finish_startup(&recovery_app);

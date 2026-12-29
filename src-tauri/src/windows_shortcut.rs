@@ -69,7 +69,7 @@ fn launch_or_forward() -> Result<(), AppError> {
     let root =
         paths::data_dir().ok_or_else(|| AppError::Internal("无法定位管理器数据目录".into()))?;
     let operations = oplock::OperationManager::new(root.join("operation.lock"));
-    let guard = operations.begin(oplock::OperationKind::Adopt)?;
+    let guard = operations.begin(oplock::OperationKind::LaunchCodex)?;
     let saved = settings_store::AppSettings::load();
     if saved.has_codex_customization() {
         // The single-instance plugin forwards argv but not environment. Carry the
@@ -90,7 +90,8 @@ fn launch_or_forward() -> Result<(), AppError> {
         &saved,
         crate::domain::settings::AppSettings::new(String::new(), String::new()),
     );
-    crate::app::win_update::launch_codex(&settings)
+    crate::app::win_update::recover_windows_launch_paths()?;
+    crate::app::win_update::launch_codex(&settings).map(drop)
 }
 
 fn matches_profile(requested: Option<&Path>, current: Option<&Path>) -> bool {
@@ -129,11 +130,7 @@ pub(super) fn dispatch_if_requested(
                     .expect("startup semaphore is never closed"),
             );
             let state = app.state::<crate::state::ManagerState>();
-            let _guard = state
-                .operations
-                .begin(oplock::OperationKind::Adopt)
-                .map_err(|e| e.to_string())?;
-            crate::commands::launch_windows_from_settings(&app, &state, true)
+            crate::commands::launch_windows_from_settings(&app, &state)
                 .await
                 .map_err(|e| e.message)
         }

@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, type ReactNode, type RefObject } from "react";
 
 import type {
   DownloadProgress,
@@ -9,12 +9,24 @@ import type {
 import type { FailureSurface } from "../errorCopy";
 import { Icon } from "../icons";
 import { useI18n } from "../i18n";
-import { FailureBanner, Ring, TopBar } from "../components";
+import { FailureBanner, Ring, StatusBanner, TopBar } from "../components";
 import { mib } from "../format";
 import { acquireNavLock } from "../navLock";
 import { HomeProductTitle } from "./HomeWorkspace";
 
 export type DownloadStopIntent = "pause" | "cancel";
+
+export function SnapshotError({ retry }: { retry: () => void }) {
+  const { t } = useI18n();
+  return (
+    <StatusBanner
+      tone="err"
+      action={<button className="linkbtn" onClick={retry}>{t("settings.retry")}</button>}
+    >
+      {t("error.operationUnavailable")}
+    </StatusBanner>
+  );
+}
 
 export interface PausedDownload {
   kind: "perform" | "install";
@@ -44,9 +56,11 @@ export function ProgressScreen({
   dlPct,
   dlBytes,
   dlSpeed,
+  verifying = false,
   installing,
   downloadStop,
   downloadStopBusy,
+  statusBanner,
   failure,
   onResume,
   onPause,
@@ -61,10 +75,12 @@ export function ProgressScreen({
   dlPct: number;
   dlBytes: number;
   dlSpeed: number;
+  verifying?: boolean;
   /** Whether the operation is a fresh install (vs an in-place update). */
   installing: boolean;
   downloadStop: DownloadStopIntent | null;
   downloadStopBusy: boolean;
+  statusBanner?: ReactNode;
   failure: FailureSurface | null;
   onResume: () => void;
   onPause: () => void;
@@ -86,12 +102,11 @@ export function ProgressScreen({
       : 0;
   const pct = known ? Math.round(paused ? snapPct : dlPct) : null;
   const barPct = paused ? snapPct : dlPct;
-  // Bytes are in → the uninterruptible install phase (gate/quit/atomic swap on
-  // mac, sideload/extract on Windows). Say so and drop the dead buttons rather
-  // than leave them greyed for no visible reason.
-  const finishing =
-    !paused && Boolean(snap && snap.total > 0 && snap.downloaded >= snap.total);
+  // Windows can still cancel signature verification after the last byte.
   const uninterruptible = failure?.code === "download_stop_uninterruptible";
+  const finishing =
+    !paused && (!verifying || uninterruptible) &&
+    Boolean(snap && snap.total > 0 && snap.downloaded >= snap.total);
   // Pause only makes sense mid-transfer; cancel is the "abandon" out and works
   // through the preparing phase too (a backend abort checkpoint honors it), but
   // not once the install has begun.
@@ -107,14 +122,17 @@ export function ProgressScreen({
     ? t("progress.paused.title")
     : finishing
       ? t("progress.finishing")
-      : snap
-        ? t("progress.downloadingFrom", { source: snap.source })
-        : t("progress.preparing");
+      : verifying
+        ? t("progress.verifying")
+        : snap
+          ? t("progress.downloadingFrom", { source: snap.source })
+          : t("progress.preparing");
 
   return (
     <div className="pop">
       <TopBar />
       <div className="scroll scroll-wide home-scroll home-progress" ref={scopeRef}>
+        {statusBanner}
         {failure ? <FailureBanner failure={failure} /> : null}
         <HomeProductTitle />
         <div className="hero" key={scene}>

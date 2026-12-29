@@ -9,7 +9,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::app::atomic_file;
-use crate::app::config_health::{ConfigHealth, ConfigStatus, StoreLoadHealth};
+use crate::app::config_health::{ConfigHealth, StoreLoadHealth};
 use crate::app::desktop_models::{DesktopModelCatalog, DesktopTarget};
 use crate::app::diagnostics::Diagnostics;
 use crate::app::disk::available_space;
@@ -32,7 +32,7 @@ use crate::app::oplock::{
     HistoricalResumeContext, HistoricalResumeExpectation, HistoricalResumeSelection,
     OperationCompletion, OperationError, OperationGuard, OperationKind, OperationManager,
     OperationProgress, OperationResumeContext, OperationResumeExpectation, OperationResumeKind,
-    OperationSnapshot, OperationToken,
+    OperationSnapshot, OperationToken, PortableRecoveryTarget,
 };
 use crate::app::orange_api::{OrangeError, OrangeProxy};
 use crate::app::orange_session::{OrangeKeyList, OrangeSessionView};
@@ -62,7 +62,7 @@ use crate::app::win_update::{
 use crate::domain::settings::AppSettings as DomainAppSettings;
 use crate::domain::target::{Architecture, OperatingSystem, Target};
 use crate::errors::{classify, AppError, CommandError, ErrorKind};
-use crate::state::ManagerState;
+use crate::state::{ManagerState, ShortcutChange};
 
 static PROVIDER_COMMAND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static TRAECODE_COMMAND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -525,12 +525,7 @@ pub(crate) fn windows_launch_settings(
     saved: &PersistedAppSettings,
     mut settings: DomainAppSettings,
 ) -> DomainAppSettings {
-    settings.install_root = saved.install_root.clone();
-    settings.disable_codex_self_updates = saved.disable_codex_self_updates;
-    settings.locale = saved.codex_locale.clone();
-    settings.locale_compatibility = saved.codex_locale_compatibility;
-    settings.codex_launch_arguments = saved.codex_launch_arguments.clone();
-    settings.codex_launch_environment = saved.codex_launch_environment.clone();
+    saved.apply_launch_preferences(&mut settings);
     settings
 }
 
@@ -577,6 +572,7 @@ fn begin_guard(state: &ManagerState, kind: OperationKind) -> Result<OperationGua
 }
 
 struct DetachedGuard {
+    portable_recovery: Option<PortableRecoveryTarget>,
     completion_tracking: bool,
     operations: OperationManager,
     succeeded: bool,
@@ -601,6 +597,7 @@ impl DetachedGuard {
             completion_tracking,
             operations,
             succeeded: false,
+            portable_recovery: None,
             token: Some(token),
         })
     }
@@ -618,8 +615,32 @@ impl DetachedGuard {
             completion_tracking: false,
             operations,
             succeeded: false,
+            portable_recovery: None,
             token: Some(token),
         })
+    }
+
+    // Keep a failed portable handoff visible even if the invoking renderer
+    // was replaced before it could receive the successful installation report.
+    fn retain_portable_recovery(&mut self, report: &WinPerformReport) {
+        if report.portable.is_some()
+            && report.outcome.provenance.is_failed()
+            && report.outcome.cleanup.is_failed()
+        {
+            self.portable_recovery =
+                report
+                    .outcome
+                    .path
+                    .as_ref()
+                    .map(|path| PortableRecoveryTarget {
+                        path: path.clone(),
+                        version: report
+                            .installed
+                            .as_ref()
+                            .map(|app| app.version.clone())
+                            .unwrap_or_else(|| report.stage.latest_version.clone()),
+                    });
+        }
     }
 
     fn mark_succeeded(&mut self) {
@@ -708,7 +729,11 @@ impl Drop for DetachedGuard {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
             if self.completion_tracking {
-                if let Err(error) = self.operations.record_completion(&token, self.succeeded) {
+                if let Err(error) = self.operations.record_completion_with_recovery(
+                    &token,
+                    self.succeeded,
+                    self.portable_recovery.take(),
+                ) {
                     log::error!("failed to record terminal operation outcome: {error}");
                 }
             }
@@ -734,8 +759,13 @@ fn destructive_token_error(err: OperationError) -> CommandError {
 fn refresh_config_health(state: &ManagerState) -> ConfigHealth {
     let (_, settings_health) = PersistedAppSettings::load_with_health();
     let (_, provenance_health) = ProvenanceStore::load_with_health();
-    let health =
+    let mut health =
         ConfigHealth::from_parts(settings_health, provenance_health).with_live_backup_flags();
+    health.shortcut_sync_pending = state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .pending();
     let mut slot = state
         .config_health
         .lock()
@@ -822,9 +852,23 @@ fn is_filesystem_root(path: &Path) -> bool {
 
 fn is_protected_install_root(path: &Path) -> bool {
     is_filesystem_root(path)
+        || codex_win_engine::sys::is_msix_package_path(path)
         || protected_windows_roots()
             .iter()
             .any(|root| path_is_equal_or_child(path, root))
+}
+
+fn portable_recovery_missing(root: &Path) -> bool {
+    // An uninstall may preserve personal files or an empty directory. Treat
+    // an inaccessible location as unknown, never as proof of removal.
+    for path in [root.to_path_buf(), root.join("app")] {
+        if let Err(err) = std::fs::read_dir(path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return false;
+            }
+        }
+    }
+    codex_win_engine::portable::installed_app_exe(root).is_none()
 }
 
 fn is_existing_codex_portable_root(path: &Path) -> bool {
@@ -1030,7 +1074,7 @@ pub async fn historical_pick_local_package(
             };
             let resolved = match platform {
                 ReleasePlatform::Macos => resolve_macos_local_package(&path, architecture),
-                ReleasePlatform::Windows => resolve_windows_local_package(&path, architecture),
+                ReleasePlatform::Windows => resolve_windows_local_package(&path, architecture, false),
             }?;
             Ok(Some(local_package_from_resolved(&path, &resolved)))
         },
@@ -1759,10 +1803,7 @@ fn settings_or_strict_error(
     // `detail` also carries forward-schema warnings. In that case fields which
     // controlled automatic networking may have defaulted during downgrade, so
     // a syntactically readable file is still not authoritative.
-    if health.status != ConfigStatus::Ok
-        || health.detail.is_some()
-        || health.unknown_source.is_some()
-    {
+    if !health.is_reliable() {
         return Err(AppError::Internal(format!(
             "无法可靠读取管理器设置：{}",
             health.detail.as_deref().unwrap_or("设置存储状态异常")
@@ -1799,12 +1840,23 @@ pub async fn check_codex_launch_proxy(
         .map_err(|error| AppError::Internal(error.to_string()).into())
 }
 
+// Report partial shortcut failures without persisting a transient warning
+// or asking the UI to roll back settings which have already been saved.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSettings {
+    #[serde(flatten)]
+    settings: PersistedAppSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_shortcut_synced: Option<bool>,
+}
+
 /// Persist app settings. `signed_only` is forced on regardless of input.
 #[tauri::command]
 pub async fn set_settings(
     app: tauri::AppHandle,
     settings: PersistedAppSettings,
-) -> Result<PersistedAppSettings, CommandError> {
+) -> Result<SavedSettings, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         save_settings(&app.state::<ManagerState>(), settings)
     })
@@ -1822,7 +1874,7 @@ fn preserve_verified_locale(next: &mut PersistedAppSettings, previous: &Persiste
 fn save_settings(
     state: &ManagerState,
     settings: PersistedAppSettings,
-) -> Result<PersistedAppSettings, CommandError> {
+) -> Result<SavedSettings, CommandError> {
     let mut s = settings;
     s.normalize();
     normalize_settings_for_target(&mut s, &state.target);
@@ -1853,26 +1905,16 @@ fn save_settings(
             &previous.codex_launch_environment,
         )?;
     }
-    let windows = matches!(state.target.os, OperatingSystem::Windows);
-    let arguments_changed = windows && previous.codex_launch_arguments != s.codex_launch_arguments;
-    let sync_shortcut = || {
-        let mut launch_settings = state.settings.clone();
-        launch_settings.install_root = s.install_root.clone();
-        crate::app::win_update::sync_launch_shortcut(&launch_settings)
-    };
-    if arguments_changed && !environment_changed {
-        sync_shortcut()?;
-    }
+    let launch_changed = environment_changed
+        || previous.codex_launch_arguments != s.codex_launch_arguments
+        || previous.portable_skydive_controls != s.portable_skydive_controls;
     if previous.disable_codex_self_updates != s.disable_codex_self_updates {
         crate::app::codex_self_update::sync_setting(s.disable_codex_self_updates)?;
     }
     s.save()?;
-    if windows && environment_changed {
-        // Home launches read the saved setting even if Windows locks the shortcut.
-        if let Err(error) = sync_shortcut() {
-            log::warn!("saved Codex launch environment but shortcut refresh failed: {error}");
-        }
-    }
+    let launch_shortcut_synced = (launch_changed
+        && matches!(state.target.os, OperatingSystem::Windows))
+    .then(|| sync_config_shortcuts(state, ShortcutChange::Settings));
     refresh_config_health(state);
     log::info!(
         "saved settings source={} windows_install_mode={} proxy_mode={} disable_codex_self_updates={}",
@@ -1881,7 +1923,64 @@ fn save_settings(
         s.proxy_mode.as_str(),
         s.disable_codex_self_updates
     );
-    Ok(s)
+    Ok(SavedSettings {
+        settings: s,
+        launch_shortcut_synced,
+    })
+}
+
+// Run only after a successful save, reset or restore. A locked shortcut
+// must not prevent disabling the integration.
+fn refresh_windows_launch_shortcut(
+    state: &ManagerState,
+    saved: &PersistedAppSettings,
+    previous: Option<&ProvenanceStore>,
+) -> bool {
+    if matches!(state.target.os, OperatingSystem::Windows) {
+        let mut settings = state.settings.clone();
+        saved.apply_launch_preferences(&mut settings);
+        if let Err(error) =
+            crate::app::win_update::sync_launch_shortcut_after_change(&settings, previous)
+        {
+            log::warn!("saved Codex preferences but shortcut refresh failed: {error}");
+            return false;
+        }
+    }
+    true
+}
+
+// The operation guard serializes maintenance and retry. Never hold the state
+// mutex while reading the installation or waiting on Windows Shell.
+fn sync_config_shortcuts(state: &ManagerState, change: ShortcutChange) -> bool {
+    if !matches!(state.target.os, OperatingSystem::Windows) {
+        return true;
+    }
+    let mut repair = state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    let saved = PersistedAppSettings::load();
+    let synced = repair.apply(change, |records| {
+        refresh_windows_launch_shortcut(state, &saved, records)
+    });
+    *state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = repair;
+    synced
+}
+
+#[tauri::command]
+pub async fn retry_config_shortcuts(app: tauri::AppHandle) -> Result<ConfigHealth, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ManagerState>();
+        let _op = begin_guard(&state, OperationKind::SetInstallRoot)?;
+        sync_config_shortcuts(&state, ShortcutChange::Retry);
+        Ok::<_, CommandError>(refresh_config_health(&state))
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
 }
 
 #[tauri::command]
@@ -2369,10 +2468,16 @@ fn api_config_restart_plan(has_locale_override: bool, operation_active: bool) ->
 
 #[tauri::command]
 pub async fn api_config_restart_codex(state: State<'_, ManagerState>) -> Result<(), CommandError> {
+    let operation_active = state.operations.snapshot().is_some();
+    let _guard = if matches!(state.target.os, OperatingSystem::Windows) {
+        Some(begin_windows_launch(&state)?)
+    } else {
+        None
+    };
     let settings = PersistedAppSettings::load();
     if api_config_restart_plan(
         settings.has_codex_customization(),
-        state.operations.snapshot().is_some(),
+        operation_active,
     ) == ApiConfigRestartPlan::Localized
     {
         let localized =
@@ -2553,6 +2658,14 @@ pub async fn toolbox_alignment_open_backup(recovery_id: String) -> Result<(), Co
     .map_err(|error| AppError::Internal(format!("open alignment backup task failed: {error}")))?
 }
 
+fn begin_toolbox_restart(state: &ManagerState) -> Result<OperationGuard, CommandError> {
+    if matches!(state.target.os, OperatingSystem::Windows) {
+        begin_windows_launch(state)
+    } else {
+        begin_guard(state, OperationKind::ConversationAlignment)
+    }
+}
+
 #[tauri::command]
 pub async fn toolbox_alignment_restart(state: State<'_, ManagerState>) -> Result<(), CommandError> {
     if !alignment_restart_permitted() {
@@ -2567,7 +2680,7 @@ pub async fn toolbox_alignment_restart(state: State<'_, ManagerState>) -> Result
         settings.has_codex_customization(),
         state.operations.snapshot().is_some(),
     );
-    let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
+    let _operation = begin_toolbox_restart(&state)?;
     if restart_plan == ApiConfigRestartPlan::Localized {
         let localized =
             crate::app::codex_theme::launch_with_locale(&state.codex_theme, &settings)
@@ -2611,7 +2724,7 @@ pub async fn toolbox_force_restart_codex(
         RestartCommandPolicy::ConfirmedManual => {}
     }
 
-    let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
+    let _operation = begin_toolbox_restart(&state)?;
     let settings = load_settings_strict()?;
     let restart_plan =
         api_config_restart_plan(settings.has_codex_customization(), operation_active);
@@ -2656,7 +2769,7 @@ pub async fn toolbox_apply_codex_locale(
         RestartCommandPolicy::ConfirmedManual => {}
     }
 
-    let _operation = begin_guard(&state, OperationKind::ConversationAlignment)?;
+    let _operation = begin_toolbox_restart(&state)?;
     // Stage the choice in memory: cancellation, a busy port or failed
     // verification must not replace the last working language preference.
     let mut requested = load_settings_strict()?;
@@ -2700,11 +2813,22 @@ pub fn get_config_health(state: State<'_, ManagerState>) -> ConfigHealth {
 }
 
 #[tauri::command]
-pub fn restore_config_backup(
-    state: State<'_, ManagerState>,
+pub async fn restore_config_backup(
+    app: tauri::AppHandle,
     which: String,
 ) -> Result<ConfigHealth, CommandError> {
-    let _op = begin_guard(&state, OperationKind::SetInstallRoot)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        restore_config_backup_sync(&app.state::<ManagerState>(), which)
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
+}
+
+fn restore_config_backup_sync(
+    state: &ManagerState,
+    which: String,
+) -> Result<ConfigHealth, CommandError> {
+    let _op = begin_guard(state, OperationKind::SetInstallRoot)?;
     let path = config_path(which.as_str())?;
     let backup = atomic_file::backup_path(&path);
     if !backup.exists() {
@@ -2714,6 +2838,8 @@ pub fn restore_config_backup(
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::Internal(format!("create data dir: {e}")))?;
     }
+    let previous = (which == "provenance" && matches!(state.target.os, OperatingSystem::Windows))
+        .then(ProvenanceStore::load);
     let current_tmp = path.with_extension(format!("restore-current-{}", std::process::id()));
     if path.exists() {
         std::fs::rename(&path, &current_tmp)
@@ -2730,7 +2856,7 @@ pub fn restore_config_backup(
     }
     log::info!("restored config backup which={which}");
     // Re-read + re-verify; never claim success without a fresh health probe.
-    let health = refresh_config_health(&state);
+    let health = refresh_config_health(state);
     let status = match which.as_str() {
         "settings" => health.settings_status.as_str(),
         "provenance" => health.provenance_status.as_str(),
@@ -2741,33 +2867,53 @@ pub fn restore_config_backup(
             AppError::Internal(format!("已从 .bak 还原 {which}，但重新读取仍判定为损坏")).into(),
         );
     }
-    Ok(health)
+    sync_config_shortcuts(
+        state,
+        previous.map_or(ShortcutChange::Settings, ShortcutChange::Records),
+    );
+    Ok(refresh_config_health(state))
 }
 
 #[tauri::command]
-pub fn reset_config(
-    state: State<'_, ManagerState>,
+pub async fn reset_config(
+    app: tauri::AppHandle,
     which: String,
 ) -> Result<ConfigHealth, CommandError> {
-    let _op = begin_guard(&state, OperationKind::SetInstallRoot)?;
-    match which.as_str() {
+    tauri::async_runtime::spawn_blocking(move || {
+        reset_config_sync(&app.state::<ManagerState>(), which)
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
+}
+
+fn reset_config_sync(state: &ManagerState, which: String) -> Result<ConfigHealth, CommandError> {
+    let _op = begin_guard(state, OperationKind::SetInstallRoot)?;
+    let previous = match which.as_str() {
         "settings" => {
             let mut settings = PersistedAppSettings::default();
             normalize_settings_for_target(&mut settings, &state.target);
             crate::app::codex_self_update::sync_setting(settings.disable_codex_self_updates)?;
             settings.save()?;
+            None
         }
         "provenance" => {
+            let previous =
+                matches!(state.target.os, OperatingSystem::Windows).then(ProvenanceStore::load);
             ProvenanceStore::default().save()?;
+            previous
         }
         _ => {
             return Err(
                 AppError::Internal("配置类型必须是 settings 或 provenance".to_string()).into(),
             )
         }
-    }
+    };
     log::info!("reset config which={which}");
-    let health = refresh_config_health(&state);
+    sync_config_shortcuts(
+        state,
+        previous.map_or(ShortcutChange::Settings, ShortcutChange::Records),
+    );
+    let health = refresh_config_health(state);
     let status = match which.as_str() {
         "settings" => health.settings_status.as_str(),
         "provenance" => health.provenance_status.as_str(),
@@ -2786,8 +2932,23 @@ pub fn reset_config(
 /// explicit confirm + armed uninstall token as a full uninstall, so it cannot
 /// be one-clicked from a recovery CTA.
 #[tauri::command]
-pub fn retry_ancillary(
-    state: State<'_, ManagerState>,
+pub async fn retry_ancillary(
+    app: tauri::AppHandle,
+    request: AncillaryRetryRequest,
+    confirm: Option<bool>,
+    token: Option<OperationToken>,
+) -> Result<AncillaryRetryReport, CommandError> {
+    // AppX registration probes, link repair and any explicitly authorized
+    // cleanup all run under the same guard, away from the window thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        retry_ancillary_sync(&app.state::<ManagerState>(), request, confirm, token)
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
+}
+
+fn retry_ancillary_sync(
+    state: &ManagerState,
     request: AncillaryRetryRequest,
     confirm: Option<bool>,
     token: Option<OperationToken>,
@@ -2816,15 +2977,15 @@ pub fn retry_ancillary(
                 "清除用户数据需要破坏性令牌（先 arm_destructive uninstall）".to_string(),
             )
         })?;
-        let guard = DetachedGuard::validate_with_phase(&state, token, OperationPhase::Committing)?;
+        let guard = DetachedGuard::validate_with_phase(state, token, OperationPhase::Committing)?;
         RetryGuard::Detached(guard)
     } else {
-        RetryGuard::Scoped(begin_guard(&state, OperationKind::Adopt)?)
+        RetryGuard::Scoped(begin_guard(state, OperationKind::Adopt)?)
     };
     match state.target.os {
         OperatingSystem::Macos => retry_macos_ancillary(actions, path, purge).map_err(Into::into),
         OperatingSystem::Windows => {
-            let settings = windows_domain_settings_for_persisted(&state);
+            let settings = windows_domain_settings_for_persisted(state);
             retry_windows_ancillary(&settings, actions, path, purge).map_err(Into::into)
         }
         _ => Err(AppError::UnsupportedPlatform.into()),
@@ -2899,7 +3060,11 @@ pub fn get_operation_snapshot(
 pub fn get_paused_operation_snapshot(
     state: State<'_, ManagerState>,
 ) -> Result<Option<OperationSnapshot>, CommandError> {
-    Ok(state.operations.paused_snapshot())
+    state
+        .operations
+        .paused_snapshot()
+        .map_err(AppError::from)
+        .map_err(Into::into)
 }
 
 /// Token-keyed terminal evidence for a renderer that lost the original invoke
@@ -3034,16 +3199,23 @@ pub async fn win_pick_existing_install(
 
 /// Windows-only: adopt the user-selected Codex directory.
 #[tauri::command]
-pub fn win_adopt_path(
+pub async fn win_adopt_path(
     state: State<'_, ManagerState>,
     path: String,
+    expected_version: String,
 ) -> Result<WinInstallStatus, CommandError> {
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
-    let _op = begin_guard(&state, OperationKind::Adopt)?;
+    let op = begin_guard(&state, OperationKind::Adopt)?;
     let settings = windows_domain_settings_for_persisted(&state);
-    adopt_windows_path(&settings, Path::new(&path)).map_err(Into::into)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op = op;
+        adopt_windows_path(&settings, Path::new(&path), &expected_version)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))?
+    .map_err(Into::into)
 }
 
 /// Windows-only: persist a validated portable install root.
@@ -3216,6 +3388,12 @@ pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), Command
     let mgr = app.autolaunch();
     let result = if enabled { mgr.enable() } else { mgr.disable() };
     result.map_err(|e| AppError::Internal(format!("autostart: {e}")).into())
+}
+
+fn begin_windows_launch(state: &ManagerState) -> Result<OperationGuard, CommandError> {
+    let guard = begin_guard(state, OperationKind::LaunchCodex)?;
+    crate::app::win_update::recover_windows_launch_paths()?;
+    Ok(guard)
 }
 
 /// Open an external http(s) URL in the user's default browser. Restricted to
@@ -3438,15 +3616,36 @@ mod open_url_tests {
 /// Async + `spawn_blocking` so AppX / PowerShell status probes cannot freeze the
 /// WebView when enterprise policy or a hung AppX service stalls detection.
 #[tauri::command]
-pub async fn win_status(state: State<'_, ManagerState>) -> Result<WinInstallStatus, CommandError> {
+pub async fn win_status(
+    state: State<'_, ManagerState>,
+    recovery_token: Option<OperationToken>,
+) -> Result<WinInstallStatus, CommandError> {
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
     let settings = windows_domain_settings_for_persisted(&state);
-    tauri::async_runtime::spawn_blocking(move || win_install_status(&settings))
-        .await
-        .map_err(|e| AppError::Internal(format!("join: {e}")))
-        .map_err(Into::into)
+    // Only probe paths retained by a completed backend operation.
+    let recovery = recovery_token
+        .and_then(|token| state.operations.completion(&token))
+        .and_then(|completion| completion.portable_recovery);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut status = win_install_status(&settings);
+        if let Some(target) = recovery {
+            if status.installed.is_none()
+                && portable_recovery_missing(Path::new(&target.path))
+                && matches!(
+                    codex_win_engine::registered_msix_package_full_name(),
+                    Ok(None)
+                )
+            {
+                status.missing_recovery_path = Some(target.path);
+            }
+        }
+        status
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))
+    .map_err(Into::into)
 }
 
 /// Windows-only: adopt the detected external install (after explicit consent).
@@ -3465,9 +3664,8 @@ pub async fn win_adopt(state: State<'_, ManagerState>) -> Result<WinInstallStatu
         .map_err(Into::into)
 }
 
-/// Windows-only: open the installed Codex. A persisted theme uses the same
-/// debuggable launch + injection path as macOS before falling back to a plain
-/// launch when no theme is selected (or another operation owns the app).
+/// Windows-only: open the installed Codex, restoring supplementary translations
+/// when enabled. Serialize launch and shortcut repair with updates.
 ///
 /// Async + `spawn_blocking` so PowerShell AUMID activation (or portable spawn)
 /// cannot freeze the WebView while the OS is cold-starting Codex. Errors still
@@ -3480,7 +3678,7 @@ pub async fn win_launch_codex(
     if !matches!(state.target.os, OperatingSystem::Windows) {
         return Err(AppError::UnsupportedPlatform.into());
     }
-    launch_windows_from_settings(&app, &state, state.operations.snapshot().is_none()).await
+    launch_windows_from_settings(&app, &state).await
 }
 
 fn prepare_windows_locale_open(
@@ -3501,11 +3699,11 @@ fn prepare_windows_locale_open(
 pub(crate) async fn launch_windows_from_settings(
     app: &AppHandle,
     state: &ManagerState,
-    allow_customization: bool,
 ) -> Result<(), CommandError> {
+    let guard = begin_windows_launch(state)?;
     let persisted = PersistedAppSettings::load();
     let mut settings = windows_launch_settings(&persisted, state.settings.clone());
-    let customized = allow_customization && persisted.has_codex_customization();
+    let customized = persisted.has_codex_customization();
     if !settings.codex_launch_environment.trim().is_empty() && customized {
         settings = tauri::async_runtime::spawn_blocking(move || {
             let root = crate::app::codex_theme::installed_codex_path()?;
@@ -3520,18 +3718,87 @@ pub(crate) async fn launch_windows_from_settings(
         .await
         .map_err(|e| AppError::Internal(format!("join: {e}")))??;
     }
-    if customized {
-        let localized =
-            crate::app::codex_theme::open_with_locale(&state.codex_theme, &persisted)
-                .await?;
-        if locale_open_handled(localized, |message| show_locale_warning(app, message)) {
-            return Ok(());
-        }
+    let launched = if customized {
+        let localized = crate::app::codex_theme::open_with_locale(&state.codex_theme, &persisted)
+            .await?;
+        locale_open_handled(localized, |message| show_locale_warning(app, message))
+    } else {
+        false
+    };
+    let pending = state
+        .shortcut_repair
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .pending();
+    if launched && !pending {
+        return Ok(());
     }
-    tauri::async_runtime::spawn_blocking(move || crate::app::win_update::launch_codex(&settings))
-        .await
-        .map_err(|e| AppError::Internal(format!("join: {e}")))?
-        .map_err(Into::into)
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let synced = if launched {
+            // The locale service reports launch success only. Verify a pending
+            // shortcut repair separately without restarting Codex again.
+            let status = crate::app::win_update::win_install_status(&settings);
+            crate::app::win_update::sync_launched_shortcuts(&settings, &status)
+        } else {
+            crate::app::win_update::launch_codex(&settings)?
+        };
+        if pending && synced {
+            let state = app.state::<ManagerState>();
+            state
+                .shortcut_repair
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .launch_synced();
+            refresh_config_health(&state);
+        }
+        Ok::<_, CommandError>(())
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))?
+}
+
+/// Standalone Skydive is only launched on an explicit click. Hold the same
+/// lease as install/uninstall, including if the invoking webview disappears.
+#[tauri::command]
+pub async fn win_launch_skydive(
+    app: AppHandle,
+    state: State<'_, ManagerState>,
+    expected_path: String,
+    expected_version: String,
+    request_id: String,
+) -> Result<(), CommandError> {
+    if !matches!(state.target.os, OperatingSystem::Windows) {
+        return Err(AppError::UnsupportedPlatform.into());
+    }
+    let request = uuid::Uuid::parse_str(&request_id).map_err(|_| AppError::from(OperationError::InvalidToken))?;
+    let guard = state.operations.begin_skydive(request).map_err(AppError::from)?;
+    let settings = windows_domain_settings_for_persisted(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ManagerState>();
+        let result = crate::app::win_update::launch_skydive(
+            &settings,
+            &expected_path,
+            &expected_version,
+            || {
+                // Exclude quit while temporary user paths are visible to the Shell.
+                state
+                    .operations
+                    .set_phase(guard.token(), OperationPhase::Finishing)
+                    .is_ok()
+                    && !state.force_quit.load(Ordering::SeqCst)
+            },
+        )
+        .map_err(CommandError::from);
+        let code = result.as_ref().err().map(|error| error.code.clone());
+        if let Err(e) = state.operations.record_skydive_result(guard.token(), code) {
+            log::warn!("Could not retain Skydive launch result: {e}");
+        }
+        result
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("join: {e}")))?
 }
 
 /// Windows-only: guarded execution. Requires explicit confirmation, stages and
@@ -3557,6 +3824,7 @@ pub async fn win_perform_update(
     }
     let mut op = DetachedGuard::validate_tracked(&state, token)?;
     op.set_phase(OperationPhase::Preparing);
+    crate::app::win_update::recover_windows_launch_paths()?;
     let endpoints = windows_endpoints_for_settings(&state)?;
     let mut settings = windows_domain_settings_for_persisted(&state);
     // Validate (but don't yet persist) an explicitly chosen install root: it
@@ -3582,6 +3850,8 @@ pub async fn win_perform_update(
                     kind: resume_kind,
                     install_root: pending_install_root.clone(),
                     expectation: OperationResumeExpectation::Windows {
+                        current_path: expected.current_path.clone(),
+                        current_source: expected.current_source.clone(),
                         current_version: expected.current_version.clone(),
                         target_version: expected.latest_version.clone(),
                         package_moniker: expected.package_moniker.clone(),
@@ -3625,6 +3895,7 @@ pub async fn win_perform_update(
                     OperationEvidence::MutationStarted => ops.mark_mutation_started(token),
                     OperationEvidence::MutationRolledBack => ops.mark_mutation_rolled_back(token),
                     OperationEvidence::OutcomeAmbiguous => ops.mark_outcome_ambiguous(token),
+                    OperationEvidence::MsixAdminDenied => ops.mark_msix_admin_denied(token),
                 };
                 if let Err(error) = result {
                     log::error!("failed to record Windows operation evidence: {error}");
@@ -3655,6 +3926,7 @@ pub async fn win_perform_update(
         }
     };
     let report = resume_windows_locale(&state, report).await;
+    op.retain_portable_recovery(&report);
     if let Some(root) = pending_install_root {
         if report.success {
             let mut saved = PersistedAppSettings::load();
@@ -3663,7 +3935,8 @@ pub async fn win_perform_update(
             saved.save()?;
         }
     }
-    if report.success {
+    if report.can_clear_download_cache() {
+        // Keep the signed package available across a provenance repair.
         // The staged MSIX was consumed by the install — drop the cache. A failed
         // or cancelled perform leaves it so the next run (or a resume) reuses the
         // partial/full artifact instead of re-downloading. `stage`/`auto_stage`
@@ -3733,6 +4006,7 @@ pub async fn win_install_historical_release(
     // before the inner WinAbortGuard is created cannot leak a cancel latch into
     // the next operation.
     let _abort_scope = WinAbortGuard::new();
+    crate::app::win_update::recover_windows_launch_paths()?;
     let mut settings = windows_domain_settings_for_persisted(&state);
     // Match the normal fresh-install flow: validate the one-shot destination
     // before use, but remember it only after the historical install succeeds.
@@ -3778,7 +4052,7 @@ pub async fn win_install_historical_release(
                 .map_err(|e| AppError::Engine(e.to_string()))
         };
         let resolved = if let Some(path) = local_path.as_ref() {
-            let resolved = resolve_windows_local_package(path, architecture)?;
+            let resolved = resolve_windows_local_package(path, architecture, true)?;
             if resolved.release_tag != release_tag || resolved.name != asset_name {
                 return Err(AppError::StaleExpectation(
                     "本地 MSIX 在确认后发生变化，请重新选择并确认".to_string(),
@@ -3807,12 +4081,31 @@ pub async fn win_install_historical_release(
                         current_path: expected.current_path.clone(),
                         current_version: expected.current_version.clone(),
                         current_source: expected.current_source.clone(),
+                        target_mode: expected.target_mode.clone(),
+                        keep_installer: expected.keep_installer,
                     },
                     resume_install_root.as_deref(),
                 ),
             )
             .map_err(AppError::from)?;
         }
+        // Only the native picker can authorize the copy destination. A
+        // resumed download asks again instead of trusting a renderer path.
+        let save_dir = if !was_local && expected.keep_installer {
+            let folder = app
+                .dialog()
+                .file()
+                .set_directory(historical_package_start_dir())
+                .blocking_pick_folder()
+                .ok_or_else(|| AppError::Engine("download cancelled".into()))?;
+            Some(
+                folder
+                    .into_path()
+                    .map_err(|e| AppError::MsixSaveFailed(e.to_string()))?,
+            )
+        } else {
+            None
+        };
         let progress = move |p: WinDownloadProgress| {
             if let Some(token) = progress_token.as_ref() {
                 emit_op_download_progress(
@@ -3838,6 +4131,7 @@ pub async fn win_install_historical_release(
                     OperationEvidence::MutationStarted => ops.mark_mutation_started(token),
                     OperationEvidence::MutationRolledBack => ops.mark_mutation_rolled_back(token),
                     OperationEvidence::OutcomeAmbiguous => ops.mark_outcome_ambiguous(token),
+                    OperationEvidence::MsixAdminDenied => ops.mark_msix_admin_denied(token),
                 };
                 if let Err(error) = result {
                     log::error!("failed to record Windows historical install evidence: {error}");
@@ -3852,6 +4146,7 @@ pub async fn win_install_historical_release(
         install_windows_historical_release(
             resolved,
             local_path,
+            save_dir.as_deref(),
             &settings,
             &install_mode,
             expected,
@@ -3891,6 +4186,7 @@ pub async fn win_install_historical_release(
         }
     };
     let report = resume_windows_locale(&state, report).await;
+    op.retain_portable_recovery(&report);
     if let Some(root) = pending_install_root {
         if report.success && report.portable.is_some() {
             let mut saved = PersistedAppSettings::load();
@@ -3899,7 +4195,7 @@ pub async fn win_install_historical_release(
             saved.save()?;
         }
     }
-    if report.success && !was_local {
+    if !was_local && report.can_clear_download_cache() {
         let _ = crate::app::staging::clear_download_cache();
     }
     op.mark_succeeded();
@@ -3923,11 +4219,16 @@ pub async fn win_uninstall(
             AppError::Internal("拒绝执行：Windows 卸载必须带显式 confirm".to_string()).into(),
         );
     }
-    let _op = DetachedGuard::validate_with_phase(&state, token, OperationPhase::Committing)?;
-    // Remove-AppxPackage / portable tree removal must not be killed mid-call.
+    let op = DetachedGuard::validate_with_phase(&state, token, OperationPhase::Committing)?;
+    // Keep the lease in the worker through removal and invalidation, even if
+    // the renderer disappears before the command reply.
     let settings = windows_domain_settings_for_persisted(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        uninstall_windows_codex(&settings, confirm, purge_user_data)
+        let report = uninstall_windows_codex(&settings, confirm, purge_user_data)?;
+        if report.success && report.installed_before.is_some() {
+            op.operations().clear_paused_snapshot();
+        }
+        Ok::<_, AppError>(report)
     })
     .await
     .map_err(|e| AppError::Internal(format!("join: {e}")))?
@@ -4167,14 +4468,14 @@ mod tests {
         manager.set_paused(&paused, true).unwrap();
         manager.record_completion(&paused, false).unwrap();
         manager.end(paused).unwrap();
-        assert!(manager.paused_snapshot().is_some());
+        assert!(manager.paused_snapshot().unwrap().is_some());
 
         // Ordinary transient failures keep the resumable bytes/context.
         invalidate_retained_pause_if_stale(
             &manager,
             &AppError::Engine("network unavailable".to_string()),
         );
-        assert!(manager.paused_snapshot().is_some());
+        assert!(manager.paused_snapshot().unwrap().is_some());
 
         // A new resume can fail before emitting progress. Clearing while that
         // lease is active must survive its failed completion and lease release.
@@ -4186,7 +4487,7 @@ mod tests {
         );
         manager.record_completion(&resume, false).unwrap();
         manager.end(resume).unwrap();
-        assert!(manager.paused_snapshot().is_none());
+        assert!(manager.paused_snapshot().unwrap().is_none());
 
         let _ = fs::remove_file(path);
     }
@@ -4299,6 +4600,16 @@ mod tests {
     }
 
     #[test]
+    fn rejects_windows_apps_even_outside_protected_system_folders() {
+        let root = temp_path("codex-manager-custom-root")
+            .join("windowsAPPS")
+            .join("Codex");
+        let err = validate_install_root_path(&root.to_string_lossy()).unwrap_err();
+        assert!(err.to_string().contains("系统目录"));
+        assert!(!root.exists());
+    }
+
+    #[test]
     fn rejects_non_empty_non_codex_install_root() {
         let root = temp_path("codex-manager-non-empty-root");
         let _ = fs::remove_dir_all(&root);
@@ -4323,6 +4634,22 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn recovery_checks_the_application_and_preserves_leftover_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Codex");
+        assert!(super::portable_recovery_missing(&root));
+        fs::create_dir(&root).unwrap();
+        assert!(super::portable_recovery_missing(&root));
+        fs::write(root.join("notes.txt"), b"keep").unwrap();
+        write_portable_manifest(&root, "OpenAI.Codex");
+        fs::write(root.join("Codex.exe"), b"app").unwrap();
+        assert!(!super::portable_recovery_missing(&root));
+        fs::remove_file(root.join("Codex.exe")).unwrap();
+        assert!(super::portable_recovery_missing(&root));
+        assert_eq!(fs::read(root.join("notes.txt")).unwrap(), b"keep");
     }
 
     #[test]

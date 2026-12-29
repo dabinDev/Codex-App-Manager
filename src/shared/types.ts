@@ -9,6 +9,8 @@ export type OperationKind =
   | "update"
   | "uninstall"
   | "set-install-root"
+  | "launch-codex"
+  | "launch-skydive"
   | "adopt"
   | "manager-update"
   | "provider-write"
@@ -58,6 +60,8 @@ export type OperationResumeExpectation =
     }
   | {
       platform: "windows";
+      currentPath: string | null;
+      currentSource: string | null;
       currentVersion: string | null;
       targetVersion: string;
       packageMoniker: string;
@@ -71,11 +75,13 @@ export interface OperationResumeContext {
 }
 
 export type OperationCompletionState =
-  "succeeded" | "failed-before-commit" | "rolled-back" | "outcome-unknown";
+  "succeeded" | "failed-before-commit" | "rolled-back" | "msix-admin-denied" | "outcome-unknown";
 
 /** Terminal backend evidence retained after the active lease disappears. */
 export interface OperationCompletion {
   id: string;
+  errorCode?: string;
+  portableRecovery?: { path: string; version: string };
   kind: OperationKind;
   phase: OperationPhase;
   state: OperationCompletionState;
@@ -211,6 +217,7 @@ export interface HistoricalInstallSelection {
   packageVersion: string | null;
   localPath: string | null;
   localFileName: string | null;
+  keepInstaller?: boolean;
 }
 
 /** Frozen install snapshot from the original confirmation. Resume must reuse it
@@ -226,6 +233,8 @@ export type HistoricalResumeExpectation =
       currentPath: string | null;
       currentVersion: string | null;
       currentSource: string | null;
+      targetMode: WindowsInstallMode;
+      keepInstaller?: boolean;
     };
 
 export interface MacUpdateReport {
@@ -371,6 +380,7 @@ export interface AppSettings {
   customProxyUrl: string;
   /** Disable Codex App's own embedded update checks and silent downloads. */
   disableCodexSelfUpdates: boolean;
+  portableSkydiveControls: boolean;
   codexLaunchArguments: string;
   codexLaunchEnvironment: string;
   /** One exact Codex app update the user chose not to be reminded about. */
@@ -388,6 +398,7 @@ export interface AppSettings {
 }
 
 export interface ConfigHealth {
+  shortcutSyncPending?: boolean;
   settingsStatus: string;
   provenanceStatus: string;
   unknownSource: string | null;
@@ -624,6 +635,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   proxyMode: "system",
   customProxyUrl: "",
   disableCodexSelfUpdates: false,
+  portableSkydiveControls: true,
   codexLaunchArguments: "",
   codexLaunchEnvironment: "",
   skippedCodexUpdate: null,
@@ -822,6 +834,8 @@ export interface WinPerformReport {
   relaunchFailed?: boolean;
   startupPending?: boolean;
   localeWarning?: string | null;
+  skydiveRepair?: "retry" | "reselect" | "copy-local" | "move-install" | null;
+  skydiveExpectedReceiptId?: string | null;
   notes: string[];
   outcome: OperationOutcome;
 }
@@ -911,6 +925,10 @@ export function outcomeIsPartial(
 }
 
 export interface WinInstallStatus {
+  skydiveReceiptId?: string | null;
+  portableSkydive?: boolean;
+  missingRecoveryPath?: string;
+  msixRegistered?: boolean | null;
   installed: InstalledWindowsCodex | null;
   status: InstallClass;
 }

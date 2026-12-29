@@ -4,6 +4,7 @@ import { BRAND } from "../brand";
 import { useI18n } from "../i18n";
 import { Icon } from "../icons";
 import { acquireNavLock } from "../navLock";
+import { readSnapshot } from "./useOperationReattach";
 import traeIcon from "../assets/products/trae.png";
 import workbuddyIcon from "../assets/products/workbuddy.png";
 import antigravityIcon from "../assets/products/antigravity.png";
@@ -105,28 +106,38 @@ export function DesktopInstallation({ product, onConfigure, recoveryId, onRecove
     let active = true;
     const release = acquireNavLock();
     let timer: ReturnType<typeof setTimeout>;
+    let failedReads = 0;
     setStatus("installing");
     const poll = async () => {
-      let ended = false;
+      let checkingLease = true;
       try {
-        const operation = await managerApi.getOperationSnapshot();
+        const operation = await readSnapshot(() => managerApi.getOperationSnapshot());
         if (!active) return;
         if (operation?.id === recoveryId && operation.kind === `${product}-install`) {
+          failedReads = 0;
           timer = setTimeout(() => void poll(), 800);
           return;
         }
-        ended = true;
-        const completion = await managerApi.getOperationCompletion(recoveryId).catch(() => null);
-        const installed = await installationStatus(product);
+        checkingLease = false;
+        const completion = await readSnapshot(() => managerApi.getOperationCompletion(recoveryId)).catch(() => null);
+        if (!active) return;
+        const installed = await readSnapshot(() => installationStatus(product));
         if (!active) return;
         if (installed) setStatus("installed");
         else if (completion?.id === recoveryId && completion.kind === `${product}-install` &&
             (completion.state === "failed-before-commit" || completion.state === "rolled-back")) setStatus("failed");
         else setStatus("timeout");
       } catch (error) {
-        if (active) setStatus(detectionError(error));
+        if (!active) return;
+        // Retry transient IPC failures without unlocking an active installer.
+        // After repeated failures the shared hook rechecks the lease and any paused Codex transfer.
+        if (checkingLease && ++failedReads < 3) {
+          timer = setTimeout(() => void poll(), 800);
+          return;
+        }
+        setStatus(detectionError(error));
       }
-      if (active && ended) onRecoveryEnded();
+      onRecoveryEnded();
       release();
     };
     void poll();

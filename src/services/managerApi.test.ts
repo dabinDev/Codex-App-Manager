@@ -412,6 +412,7 @@ describe("settings API", () => {
     expect(settings.periodicCheck).toBe(false);
     expect(settings.periodicCheckIntervalSeconds).toBe(15 * 60);
     expect(settings.disableCodexSelfUpdates).toBe(false);
+    expect(settings.portableSkydiveControls).toBe(true);
   });
 
   it("normalizes and broadcasts browser settings writes", async () => {
@@ -426,16 +427,53 @@ describe("settings API", () => {
       ...DEFAULT_SETTINGS,
       periodicCheckIntervalSeconds: 0,
       disableCodexSelfUpdates: true,
+      portableSkydiveControls: false,
     });
 
     expect(saved.periodicCheckIntervalSeconds).toBe(60);
     expect(saved.disableCodexSelfUpdates).toBe(true);
+    expect(saved.portableSkydiveControls).toBe(false);
     expect(dispatchEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: SETTINGS_CHANGED_EVENT,
         detail: saved,
       }),
     );
+  });
+
+  it("never offers the browser cache as editable settings after a native read fails", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    localStorage.setItem("cam.settings", JSON.stringify({ portableSkydiveControls: true }));
+    invokeMock.mockRejectedValueOnce(new Error("could not read native settings"));
+    await expect(managerApi.getSettings()).rejects.toThrow("could not read native settings");
+    expect(invokeMock).toHaveBeenCalledWith("get_settings");
+  });
+
+  it("lets automatic network callers fail closed on native settings errors", async () => {
+    vi.stubGlobal("window", {
+      open: vi.fn(),
+      __TAURI_INTERNALS__: {},
+    });
+    invokeMock.mockRejectedValue(new Error("settings unavailable"));
+
+    await expect(managerApi.getSettingsStrict()).rejects.toThrow(
+      "settings unavailable",
+    );
+    expect(invokeMock).toHaveBeenCalledWith("get_settings_strict");
+  });
+
+  it("keeps shortcut sync results separate from persisted preferences", async () => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal("window", { open: vi.fn(), __TAURI_INTERNALS__: {}, dispatchEvent });
+    invokeMock.mockResolvedValueOnce({ ...DEFAULT_SETTINGS, launchShortcutSynced: false });
+    const result = await managerApi.setSettings(DEFAULT_SETTINGS);
+    expect(result.launchShortcutSynced).toBe(false);
+    expect(localStorage.getItem("cam.settings")).not.toContain("launchShortcutSynced");
+    expect(dispatchEvent.mock.calls[0][0].detail).not.toHaveProperty("launchShortcutSynced");
+
+    invokeMock.mockResolvedValueOnce(DEFAULT_SETTINGS);
+    await managerApi.setSettings(result);
+    expect(invokeMock.mock.calls[1][1]).not.toHaveProperty("settings.launchShortcutSynced");
   });
 
   it("coerces empty custom source and proxy modes to real defaults", async () => {
@@ -615,6 +653,81 @@ describe("diagnostics API", () => {
         stack: null,
         componentStack: null,
       },
+    });
+  });
+});
+
+describe("Windows perform API", () => {
+  it("sends the renderer resume mode and one-shot install root to the backend", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValue({ success: true });
+
+    await managerApi.winPerformUpdate(
+      true,
+      {
+        currentPath: null,
+        currentSource: null,
+        currentVersion: null,
+        latestVersion: "2.0.0",
+        packageMoniker: "Codex_2.0.0_x64",
+        route: "msix-sideload",
+      },
+      "D:\\Selected\\Codex",
+      "resume-token",
+      "install",
+    );
+
+    expect(invokeMock).toHaveBeenCalledWith("win_perform_update", {
+      confirm: true,
+      token: "resume-token",
+      installRoot: "D:\\Selected\\Codex",
+      expected: {
+        currentPath: null,
+        currentSource: null,
+        currentVersion: null,
+        latestVersion: "2.0.0",
+        packageMoniker: "Codex_2.0.0_x64",
+        route: "msix-sideload",
+      },
+      resumeKind: "install",
+    });
+  });
+});
+
+describe("macOS resumable target API", () => {
+  it("sends exact update and fresh-install targets to the backend", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValue({});
+
+    await managerApi.macPerformUpdate({
+      fromBuild: 100,
+      toBuild: 150,
+      path: "/Applications/Codex.app",
+      fromVersion: "1.0.0",
+      toVersion: "1.5.0",
+    });
+    await managerApi.macInstall({
+      targetBuild: 150,
+      targetVersion: "1.5.0",
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "arm_destructive", {
+      kind: "update",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "mac_perform_update", {
+      confirm: true,
+      token: {},
+      expected: {
+        fromBuild: 100,
+        toBuild: 150,
+        path: "/Applications/Codex.app",
+        fromVersion: "1.0.0",
+        toVersion: "1.5.0",
+      },
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "mac_install", {
+      expectedTargetBuild: 150,
+      expectedTargetVersion: "1.5.0",
     });
   });
 });

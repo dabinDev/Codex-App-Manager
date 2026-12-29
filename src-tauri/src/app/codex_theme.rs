@@ -767,11 +767,8 @@ fn launch_codex_plain() -> Result<(), AppError> {
 #[cfg(target_os = "windows")]
 fn windows_domain_settings() -> crate::domain::settings::AppSettings {
     let saved = AppSettings::load();
-    let mut settings = crate::domain::settings::AppSettings::new(String::new(), saved.install_root);
-    settings.disable_codex_self_updates = saved.disable_codex_self_updates;
-    settings.locale = saved.codex_locale.clone();
-    settings.codex_launch_arguments = saved.codex_launch_arguments;
-    settings.codex_launch_environment = saved.codex_launch_environment;
+    let mut settings = crate::domain::settings::AppSettings::new(String::new(), String::new());
+    saved.apply_launch_preferences(&mut settings);
     settings
 }
 
@@ -796,13 +793,13 @@ fn codex_running() -> bool {
 
 #[cfg(target_os = "windows")]
 fn codex_running_at_checked(installed: &std::path::Path) -> Result<bool, AppError> {
-    codex_win_engine::codex_running_for_root(installed)
+    codex_win_engine::sys::codex_desktop_running_for_root(installed)
         .map_err(|error| AppError::Engine(error.to_string()))
 }
 
 #[cfg(target_os = "windows")]
 fn quit_codex(installed: &std::path::Path) -> Result<(), AppError> {
-    codex_win_engine::close_codex_gracefully_for_root(QUIT_TIMEOUT_SECS, installed)
+    codex_win_engine::sys::close_desktop_for_root(QUIT_TIMEOUT_SECS, installed)
         .map_err(|e| AppError::Engine(format!("退出 Codex 失败: {e}")))
 }
 
@@ -831,19 +828,20 @@ fn launch_codex_with_cdp(
     let mut settings = windows_domain_settings();
     settings.locale = locale.map(str::to_owned);
     settings.disable_codex_self_updates = disable_self_updates;
-    crate::app::win_update::launch_installed_codex(&detected, &settings, Some(port))
-        .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))?;
-    if settings.has_codex_launch_options() {
-        if let Err(error) = crate::app::win_update::sync_launch_shortcut(&settings) {
-            log::warn!("Themed Codex launched but shortcut refresh failed: {error}");
-        }
-    }
+    crate::app::win_update::launch_installed_codex(
+        &detected,
+        &settings,
+        Some(port),
+    )
+    .map_err(|e| AppError::Engine(format!("以调试模式打开 Codex 失败: {e}")))?;
+    let status = crate::app::win_update::win_install_status(&settings);
+    crate::app::win_update::sync_launched_shortcuts(&settings, &status);
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 fn launch_codex_plain() -> Result<(), AppError> {
-    crate::app::win_update::launch_codex(&windows_domain_settings())
+    crate::app::win_update::launch_codex(&windows_domain_settings()).map(|_| ())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

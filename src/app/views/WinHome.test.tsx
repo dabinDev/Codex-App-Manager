@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listen } from "@tauri-apps/api/event";
 
-import { managerApi } from "../../services/managerApi";
+import { managerApi, SETTINGS_CHANGED_EVENT } from "../../services/managerApi";
 import type {
   AppSettings,
   CapabilityCheck,
@@ -74,6 +74,7 @@ vi.mock("../../services/managerApi", async (importOriginal) => {
       winAdopt: vi.fn(),
       winAdoptPath: vi.fn(),
       winLaunch: vi.fn(),
+      winLaunchSkydive: vi.fn(),
       winPauseDownload: vi.fn(),
       winCancelDownload: vi.fn(),
       winDiscardDownload: vi.fn(),
@@ -320,6 +321,22 @@ describe("WinHome state machine", () => {
     expect(api.installTraeCn).not.toHaveBeenCalled();
   });
 
+  it("restores a paused Codex download before startup checks when a recovered TRAE install ends", async () => {
+    const snapshot: OperationSnapshot = { ...ACTIVE_OPERATION, id: "trae-recovery", kind: "trae-install" };
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: true, periodicCheck: false }));
+    api.getOperationSnapshot.mockResolvedValueOnce(snapshot).mockResolvedValue(null);
+    api.getPausedOperationSnapshot.mockResolvedValue({ ...ACTIVE_OPERATION, paused: true });
+    api.traeCnInstalled.mockResolvedValue(true);
+
+    renderWinHome(false, vi.fn());
+
+    expect(await screen.findByText("下载已暂停")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+    expect(api.getOperationCompletion).toHaveBeenCalledWith(snapshot.id);
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+    expect(api.installTraeCn).not.toHaveBeenCalled();
+  });
+
   it("keeps installation unavailable while detection reports a running background installer", async () => {
     api.traeCnInstalled.mockRejectedValue({ code: "trae_install_timeout" });
     renderWinHome(false, vi.fn());
@@ -388,7 +405,7 @@ describe("WinHome state machine", () => {
     api.checkManagerUpdate.mockResolvedValue({ kind: "none" });
     api.getOperationCompletion.mockResolvedValue(null);
     api.getSettings.mockResolvedValue(settings());
-    api.getSettingsStrict.mockResolvedValue(settings());
+    api.getSettingsStrict.mockImplementation(() => api.getSettings());
     api.winDefaultInstallRoot.mockResolvedValue(DEFAULT_SETTINGS.installRoot);
     api.winStatus.mockResolvedValue(STATUS_MANAGED);
     api.winPlanUpdate.mockResolvedValue(report());
@@ -409,6 +426,537 @@ describe("WinHome state machine", () => {
     api.historicalPickLocalPackage.mockResolvedValue(null);
   });
 
+  const portable = { ...INSTALLED, source: "portable", path: "D:\\Tools\\便携版", packageFamilyName: null };
+
+  it("requires a successful local lookup before offering an update from a plan", async () => {
+    api.winStatus.mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValue({ ...STATUS_MANAGED, status: "external" });
+    renderWinHome();
+    const retry = await screen.findByRole("button", { name: "重新检查" });
+    expect(screen.queryByRole("button", { name: /立即更新/ })).toBeNull();
+    await userEvent.setup().click(retry);
+    expect(await screen.findByRole("button", { name: /开始管理/ })).toBeEnabled();
+  });
+
+  it("offers settings recovery before enabling any new install", async () => {
+    api.getSettingsStrict.mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "portable" }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    const user = userEvent.setup();
+    renderWinHome();
+    await screen.findByText(/无法读取设置/);
+    expect(screen.queryByRole("button", { name: /安装 Codex/ })).not.toBeInTheDocument();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: /安装 Codex/ })).toBeEnabled();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("waits for a settings writer's final startup preference (pending launch %s)", async (pendingLaunch) => {
+    if (pendingLaunch) {
+      const id = "skydive:" + crypto.randomUUID();
+      sessionStorage.setItem("cam.win.skydive-request", id);
+      api.getOperationCompletion.mockResolvedValue({
+        id, kind: "launch-skydive", phase: "finishing", state: "succeeded",
+      });
+    }
+    api.getSettingsStrict.mockResolvedValueOnce(settings({ checkOnStartup: true }))
+      .mockResolvedValue(settings({ checkOnStartup: false, periodicCheck: false }));
+    api.getOperationSnapshot.mockResolvedValueOnce({
+      ...ACTIVE_OPERATION, kind: "set-install-root", progress: null, cancellable: false,
+    });
+    renderWinHome();
+    await waitFor(() => expect(api.getSettingsStrict).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await screen.findByTitle(INSTALLED.path);
+    if (pendingLaunch) expect(screen.getByText(/完成 Skydive 设置后/)).toBeInTheDocument();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("keeps saved preferences over a late startup read (success %s)", async (ok) => {
+    const pending = deferred<AppSettings>();
+    api.getSettingsStrict.mockReturnValueOnce(pending.promise);
+    renderWinHome();
+    await waitFor(() => expect(api.getSettingsStrict).toHaveBeenCalled());
+    act(() => {
+      window.dispatchEvent(new CustomEvent(SETTINGS_CHANGED_EVENT, {
+        detail: settings({ checkOnStartup: false, periodicCheck: false, windowsInstallMode: "portable" }),
+      }));
+    });
+    expect(await screen.findByTitle(INSTALLED.path)).toBeInTheDocument();
+    await act(async () => {
+      if (ok) pending.resolve(settings({ checkOnStartup: true }));
+      else pending.reject(new Error("IPC timeout"));
+    });
+    expect(screen.getByTitle(INSTALLED.path)).toBeInTheDocument();
+    expect(screen.queryByText(/无法读取设置/)).toBeNull();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it("restores active transfer controls before settings arrive", async () => {
+    const pending = deferred<AppSettings>();
+    api.getSettingsStrict.mockReturnValueOnce(pending.promise);
+    api.getOperationSnapshot.mockResolvedValue(ACTIVE_OPERATION);
+    renderWinHome();
+    expect(await screen.findByRole("button", { name: "取消" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve(settings()); await pending.promise; });
+    expect(screen.getByRole("button", { name: "取消" })).toBeEnabled();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it("still reattaches an active download after a settings failure", async () => {
+    api.getSettingsStrict.mockRejectedValueOnce(new Error("unavailable"));
+    api.getOperationSnapshot.mockResolvedValueOnce(ACTIVE_OPERATION);
+    renderWinHome();
+    expect(await screen.findByRole("button", { name: "取消" })).toBeInTheDocument();
+    expect(await screen.findByText(/无法读取设置/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refreshes only local state after an uninstall overlaps a pending launch result", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.getOperationSnapshot.mockResolvedValueOnce({ ...ACTIVE_OPERATION, kind: "uninstall", progress: null });
+    api.getOperationCompletion.mockResolvedValue({
+      id, kind: "launch-skydive", phase: "finishing", state: "succeeded",
+    });
+    const fresh = deferred<WinInstallStatus>();
+    api.winStatus.mockResolvedValueOnce({ installed: portable, status: "managed", portableSkydive: true })
+      .mockReturnValueOnce(fresh.promise);
+    renderWinHome();
+    await waitFor(() => expect(api.winStatus).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "切换到 MSIX" })).toBeNull();
+    await act(async () => { fresh.resolve({ installed: null, status: "none" }); await fresh.promise; });
+    await screen.findByText(/完成 Skydive 设置后/);
+    expect(screen.getByRole("button", { name: /安装 Codex/ })).toBeEnabled();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pending launch when Home unmounts before the invoke settles", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    const launch = deferred<void>();
+    api.winLaunchSkydive.mockReturnValueOnce(launch.promise);
+    const user = userEvent.setup();
+    const view = renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "打开 Skydive" }));
+    const id = sessionStorage.getItem("cam.win.skydive-request")!;
+    expect(id).toMatch(/^skydive:/);
+    view.unmount();
+    await act(async () => { launch.resolve(); await launch.promise; });
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBe(id);
+    api.getOperationCompletion.mockResolvedValue({
+      id, kind: "launch-skydive", phase: "finishing", state: "succeeded",
+    });
+    renderWinHome();
+    expect(await screen.findByText(/完成 Skydive 设置后/)).toBeInTheDocument();
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBeNull();
+    expect(api.winLaunchSkydive).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("restores a finished Skydive launch respecting checkOnStartup=%s", async (checkOnStartup) => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup, windowsInstallMode: "portable" }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: portable }));
+    api.getOperationSnapshot.mockResolvedValue(null);
+    api.getOperationCompletion.mockResolvedValue({
+      id, kind: "launch-skydive", phase: "preparing", state: "failed-before-commit",
+      errorCode: "skydive_signature",
+    });
+    renderWinHome();
+    expect(await screen.findByText(/无法验证本机 Skydive 或 Codex CLI 的签名/)).toBeInTheDocument();
+    expect(api.getOperationCompletion).toHaveBeenCalledWith(id);
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBeNull();
+    expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+    expect(api.winPlanUpdate).toHaveBeenCalledTimes(checkOnStartup ? 1 : 0);
+  });
+
+  it.each([
+    ["succeeded", undefined, /完成 Skydive 设置后/],
+    ["succeeded", "skydive_cleanup", /Skydive 已启动.*重新打开 Manager/],
+    ["failed-before-commit", "skydive_signature", /无法验证本机 Skydive 或 Codex CLI 的签名/],
+  ] as const)("recovers a Skydive launch after reload (%s, %s)", async (state, errorCode, message) => {
+    const id = "skydive:" + crypto.randomUUID();
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: true, windowsInstallMode: "portable" }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: portable }));
+    api.getOperationSnapshot.mockResolvedValue({
+      ...ACTIVE_OPERATION, id, kind: "launch-skydive", phase: "preparing", cancellable: false, progress: null,
+    });
+    api.getOperationCompletion.mockResolvedValue({
+      id, kind: "launch-skydive", phase: "preparing",
+      state, errorCode,
+    });
+    renderWinHome();
+    const button = await screen.findByRole("button", { name: "打开 Skydive" });
+    await waitFor(() => expect(button).toBeDisabled());
+    api.getOperationSnapshot.mockResolvedValue(null);
+    expect(await screen.findByText(message, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(api.getOperationCompletion).toHaveBeenCalledWith(id);
+    expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+  });
+
+  it.each(["inventory", "plan"])("releases the recovered launcher when its %s reply is lost", async (lost) => {
+    const id = "skydive:" + crypto.randomUUID();
+    const ready = { installed: portable, status: "managed" as const, portableSkydive: true };
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: true, periodicCheck: false }));
+    api.winStatus.mockResolvedValue(ready);
+    api.winPlanUpdate.mockResolvedValue(report({ installed: portable }));
+    api.getOperationSnapshot.mockResolvedValue({
+      ...ACTIVE_OPERATION, id, kind: "launch-skydive", progress: null, cancellable: false,
+    });
+    api.getOperationCompletion.mockResolvedValue({
+      id, kind: "launch-skydive", phase: "finishing", state: "succeeded",
+    });
+    vi.useFakeTimers();
+    try {
+      renderWinHome();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(screen.getByRole("button", { name: "打开 Skydive" })).toBeDisabled();
+      if (lost === "inventory") api.winStatus.mockReturnValueOnce(deferred<WinInstallStatus>().promise);
+      else api.winPlanUpdate.mockReturnValueOnce(deferred<WinUpdateReport>().promise);
+      api.getOperationSnapshot.mockResolvedValue(null);
+      await act(async () => { await vi.advanceTimersByTimeAsync(365_000); });
+      expect(api.winPlanUpdate).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: "重新检查" })).toBeEnabled();
+      expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["launch-codex", "launch-skydive"] as const)(
+    "restores both disabled launchers across a reload during %s",
+    async (kind) => {
+      api.getSettings.mockResolvedValue(settings({ checkOnStartup: true, windowsInstallMode: "portable" }));
+      api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+      api.winPlanUpdate.mockResolvedValue(report({ installed: portable }));
+      api.getOperationSnapshot.mockResolvedValue({
+        ...ACTIVE_OPERATION, kind, phase: "preparing", cancellable: false, progress: null,
+      });
+      renderWinHome();
+      const skydive = await screen.findByRole("button", { name: "打开 Skydive" });
+      expect(skydive).toBeDisabled();
+      expect(screen.getByRole("button", {
+        name: kind === "launch-codex" ? "正在启动…" : "启动 Codex",
+      })).toBeDisabled();
+      expect(api.winPlanUpdate).not.toHaveBeenCalled();
+      expect(api.winLaunch).not.toHaveBeenCalled();
+      expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+      api.getOperationSnapshot.mockResolvedValue(null);
+      await waitFor(() => expect(
+        screen.getByRole("button", { name: "打开 Skydive" }),
+      ).toBeEnabled(), { timeout: 3000 });
+      expect(api.getPausedOperationSnapshot).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("retains a launch error while reconciling an earlier installation", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({ state: "unknown", token: "old-op" }));
+    const completion = deferred<OperationCompletion | null>();
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.getOperationCompletion.mockImplementation((token) => token === id ? Promise.resolve({
+      id, kind: "launch-skydive" as const, phase: "preparing" as const,
+      state: "failed-before-commit" as const, errorCode: "skydive_signature",
+    }) : completion.promise);
+    renderWinHome();
+    expect(await screen.findByText(/无法验证本机 Skydive 或 Codex CLI 的签名/)).toBeInTheDocument();
+    await act(async () => { completion.resolve(null); await completion.promise; });
+    await waitFor(() => expect(api.winPlanUpdate).toHaveBeenCalled());
+    expect(screen.getByText(/无法验证本机 Skydive 或 Codex CLI 的签名/)).toBeInTheDocument();
+  });
+
+  it.each(["launch-skydive", "update"] as const)("allows manual retry after losing contact with %s", async (kind) => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.getOperationSnapshot.mockResolvedValueOnce({ ...ACTIVE_OPERATION, kind })
+      .mockRejectedValue(new Error("connection lost"));
+    const user = userEvent.setup();
+    renderWinHome();
+    const retry = await screen.findByRole("button", { name: "重试" }, { timeout: 4000 });
+    expect(screen.getByRole("alert")).toHaveTextContent("无法确认是否有操作正在进行");
+    api.getOperationSnapshot.mockResolvedValue(null);
+    await user.click(retry);
+    await waitFor(() => expect(screen.queryByText(/无法确认是否有操作正在进行/)).not.toBeInTheDocument());
+    expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+  });
+
+  it("unlocks an idle home if only the launch result is unavailable", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.getOperationSnapshot.mockResolvedValueOnce({
+      ...ACTIVE_OPERATION, id, kind: "launch-skydive", phase: "preparing", progress: null,
+      interruptible: false, cancellable: false,
+    });
+    api.getOperationCompletion.mockRejectedValue(new Error("unavailable"));
+    renderWinHome();
+    expect(await screen.findByRole("button", { name: "打开 Skydive" })).toBeDisabled();
+    expect(await screen.findByText(/无法确认 Skydive 是否启动/, {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开 Skydive" })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toBe(id);
+    expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+  });
+
+  it("shows a retry action and keeps launch and installation locked after repeated snapshot errors", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "msix" }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.getOperationSnapshot.mockRejectedValue(new Error("IPC unavailable"));
+    const user = userEvent.setup();
+    renderWinHome();
+    const retry = await screen.findByRole("button", { name: "重试" }, { timeout: 3500 });
+    expect(screen.getByRole("alert")).toHaveTextContent("无法确认是否有操作正在进行");
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "切换到 MSIX" })).not.toBeInTheDocument();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+    api.getOperationSnapshot.mockResolvedValue(null);
+    await user.click(retry);
+    expect(await screen.findByRole("button", { name: "打开 Skydive" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("ignores a late pre-uninstall status until a fresh local probe finishes", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    const old = deferred<WinInstallStatus>();
+    const fresh = deferred<WinInstallStatus>();
+    api.winStatus.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+    api.getOperationSnapshot.mockResolvedValueOnce({
+      ...ACTIVE_OPERATION, kind: "uninstall", progress: null,
+    });
+    renderWinHome();
+    await waitFor(() => expect(api.winStatus).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await act(async () => {
+      old.resolve({ installed: portable, status: "managed", portableSkydive: true });
+      await old.promise;
+    });
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+    fresh.resolve({ installed: null, status: "none" });
+    expect(await screen.findByRole("button", { name: /安装 Codex/ })).toBeEnabled();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
+  });
+
+  it("waits for the active operation before allowing changes to the installed version", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "msix" }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    const snapshot = deferred<OperationSnapshot | null>();
+    api.getOperationSnapshot.mockReturnValueOnce(snapshot.promise);
+    renderWinHome();
+    await waitFor(() => expect(api.getOperationSnapshot).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "切换到 MSIX" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "选择安装版本…" })).not.toBeInTheDocument();
+    snapshot.resolve(null);
+    expect(await screen.findByRole("button", { name: "切换到 MSIX" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "选择安装版本…" })).toBeEnabled();
+  });
+
+  it("follows a slow Skydive launch to completion if its invoke never replies", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "portable" }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.winLaunchSkydive.mockReturnValueOnce(deferred<void>().promise);
+    renderWinHome();
+    const button = await screen.findByRole("button", { name: "打开 Skydive" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => button.click());
+      expect(button.querySelector(".spinicon")).toHaveClass("chev");
+      const id = sessionStorage.getItem("cam.win.skydive-request")!;
+      api.getOperationSnapshot.mockResolvedValueOnce({
+        ...ACTIVE_OPERATION, id, kind: "launch-skydive", phase: "preparing", progress: null,
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(button).toBeDisabled();
+      api.getOperationCompletion.mockResolvedValueOnce({
+        id, kind: "launch-skydive", phase: "finishing", state: "succeeded",
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(screen.getByText(/完成 Skydive 设置后/)).toBeInTheDocument();
+      expect(button).toBeEnabled();
+      expect(sessionStorage.getItem("cam.win.skydive-request")).toBeNull();
+      expect(api.winLaunchSkydive).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("launches only the displayed portable Skydive and excludes duplicate or concurrent launches", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "portable" }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    const launch = deferred<void>();
+    api.winLaunchSkydive.mockReturnValueOnce(launch.promise);
+    const user = userEvent.setup();
+    renderWinHome();
+    const button = await screen.findByRole("button", { name: "打开 Skydive" });
+    expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+    await user.dblClick(button);
+    expect(api.winLaunchSkydive).toHaveBeenCalledExactlyOnceWith(portable.path, portable.version, expect.any(String));
+    expect(sessionStorage.getItem("cam.win.skydive-request")).toMatch(/^skydive:/);
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button).toBeDisabled();
+    expect(screen.getByRole("button", { name: "启动 Codex" })).toBeDisabled();
+    expect(api.winLaunch).not.toHaveBeenCalled();
+    await act(async () => launch.resolve());
+    expect(await screen.findByText(/Ctrl\+Shift\+Space/)).toBeInTheDocument();
+    expect(button).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "启动 Codex" }));
+    expect(api.winLaunch).toHaveBeenCalledTimes(1);
+    expect(api.winLaunchSkydive).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["MSIX", { installed: INSTALLED, status: "managed", portableSkydive: true }],
+    ["external", { installed: portable, status: "external", portableSkydive: true }],
+    ["missing helpers", { installed: portable, status: "managed", portableSkydive: false }],
+  ] as const)("hides standalone Skydive for %s", async (_, state) => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue(state);
+    renderWinHome();
+    expect(await screen.findByTitle(state.installed.path)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+  });
+
+  it("keeps standalone Skydive independent of the selected future format and localizes a conflict", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "msix" }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.winLaunchSkydive.mockRejectedValueOnce({ code: "skydive_environment", message: "conflict" });
+    const user = userEvent.setup();
+    renderWinHome();
+    const button = await screen.findByRole("button", { name: "打开 Skydive" });
+    expect(screen.getByRole("button", { name: "切换到 MSIX" })).toBeInTheDocument();
+    await user.click(button);
+    expect(await screen.findByText(/CODEX_HOME 和 CODEX_CLI_PATH/)).toBeInTheDocument();
+    expect(button).toBeEnabled();
+    expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["skydive_session", /SKYDIVE_SETTINGS_SOCKET/],
+    ["skydive_environment_access", /Windows 用户环境/],
+    ["skydive_cleanup", /Skydive 已启动.*重新打开 Manager/],
+  ])("offers specific remediation for %s without showing proxy values", async (code, copy) => {
+    api.getSettings.mockResolvedValue(settings({
+      checkOnStartup: false, codexLaunchEnvironment: "HTTPS_PROXY=http://example.invalid:8080",
+    }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.winLaunchSkydive.mockRejectedValueOnce({ code, message: "failure" });
+    const user = userEvent.setup();
+    renderWinHome();
+    const button = await screen.findByRole("button", { name: "打开 Skydive" });
+    expect(button).toHaveAccessibleDescription(/代理和证书/);
+    expect(screen.queryByText(/example\.invalid/)).not.toBeInTheDocument();
+    await user.click(button);
+    expect(await screen.findByText(copy)).toBeInTheDocument();
+  });
+
+  it("distinguishes installed helper signature failures from update downloads", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: true });
+    api.winLaunchSkydive.mockRejectedValueOnce({ code: "skydive_signature", message: "failure" });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "打开 Skydive" }));
+    expect(await screen.findByText(/无法验证本机 Skydive 或 Codex CLI 的签名/)).toBeInTheDocument();
+    expect(screen.queryByText(/更新包签名/)).not.toBeInTheDocument();
+  });
+
+  it("rechecks a stale Skydive target without launching the replacement", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValueOnce({ installed: portable, status: "managed", portableSkydive: true });
+    api.winLaunchSkydive.mockRejectedValueOnce({ code: "stale_expectation" });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "打开 Skydive" }));
+    expect(await screen.findByTitle(INSTALLED.path)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+    expect(api.winLaunchSkydive).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a slow focus probe after a stale Skydive launch rechecks the installation", async () => {
+    let onFocus: (() => void) | undefined;
+    vi.mocked(listen).mockImplementation((event: string, cb: unknown) => {
+      if (event === "tauri://focus") onFocus = cb as () => void;
+      return Promise.resolve(() => {});
+    });
+    const old: WinInstallStatus = { installed: portable, status: "managed", portableSkydive: true };
+    const probe = deferred<WinInstallStatus>();
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValueOnce(old).mockReturnValueOnce(probe.promise);
+    api.winLaunchSkydive.mockRejectedValueOnce({ code: "stale_expectation" });
+    const user = userEvent.setup();
+    renderWinHome();
+    const launch = await screen.findByRole("button", { name: "打开 Skydive" });
+    act(() => onFocus!());
+    expect(api.winStatus).toHaveBeenCalledTimes(2);
+    await user.click(launch);
+    expect(await screen.findByTitle(INSTALLED.path)).toBeInTheDocument();
+    await act(async () => { probe.resolve(old); await probe.promise; });
+    expect(screen.getByTitle(INSTALLED.path)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+  });
+
+  it("applies the replacement status even when a periodic plan starts during detection", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const fresh = deferred<WinInstallStatus>();
+      api.getSettings.mockResolvedValue(settings({
+        checkOnStartup: false, periodicCheck: true, periodicCheckIntervalSeconds: 60,
+      }));
+      api.winStatus.mockResolvedValueOnce({ installed: portable, status: "managed", portableSkydive: true })
+        .mockReturnValueOnce(fresh.promise);
+      api.winLaunchSkydive.mockRejectedValueOnce({ code: "stale_expectation" });
+      renderWinHome();
+      const launch = await screen.findByRole("button", { name: "打开 Skydive" });
+      await act(async () => launch.click());
+      expect(api.winStatus).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(api.winPlanUpdate).toHaveBeenCalledTimes(1);
+      await act(async () => { fresh.resolve(STATUS_MANAGED); await fresh.promise; });
+      expect(screen.getByTitle(INSTALLED.path)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides a stale Skydive target on reattach until detection finishes", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "portable" }));
+    const ready = { installed: portable, status: "managed" as const, portableSkydive: true };
+    const status = deferred<typeof ready>();
+    api.winStatus.mockResolvedValueOnce(ready).mockReturnValueOnce(status.promise);
+    api.getOperationCompletion.mockResolvedValue({
+      id, kind: "launch-skydive", phase: "preparing", state: "failed-before-commit",
+      errorCode: "stale_expectation",
+    });
+    renderWinHome();
+    await waitFor(() => expect(api.winStatus).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).toBeNull();
+    await act(async () => { status.resolve(ready); await status.promise; });
+    expect(await screen.findByRole("button", { name: "打开 Skydive" })).toBeEnabled();
+    expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+  });
+
+  it("redetects Skydive on a manual check after a stale target", async () => {
+    const user = userEvent.setup();
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "portable" }));
+    const ready = { installed: portable, status: "managed" as const, portableSkydive: true };
+    api.winStatus.mockResolvedValueOnce(ready).mockRejectedValueOnce(new Error("busy")).mockResolvedValue(ready);
+    api.winPlanUpdate.mockResolvedValue(report({ installed: portable }));
+    api.winLaunchSkydive.mockRejectedValueOnce({ code: "stale_expectation" });
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "打开 Skydive" }));
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "重新检查" }));
+    expect(await screen.findByRole("button", { name: "打开 Skydive" })).toBeEnabled();
+    expect(api.winLaunchSkydive).toHaveBeenCalledTimes(1);
+  });
+
   it("offers install when nothing is detected", async () => {
     api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
     api.winStatus.mockResolvedValue({ installed: null, status: "none" });
@@ -419,6 +967,53 @@ describe("WinHome state machine", () => {
     expect(
       screen.getByRole("button", { name: /选择安装版本/ }),
     ).toBeInTheDocument();
+  });
+
+  it("waits for a slow local AppX probe even when the portable plan is ready", async () => {
+    const inventory = deferred<WinInstallStatus>();
+    api.winStatus.mockReturnValueOnce(inventory.promise);
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    vi.useFakeTimers();
+    try {
+      renderWinHome();
+      await act(async () => { await vi.advanceTimersByTimeAsync(44_000); });
+      expect(api.winPlanUpdate).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("检查失败")).toBeNull();
+      expect(screen.queryByRole("button", { name: /安装 Codex/ })).toBeNull();
+      await act(async () => inventory.resolve({ installed: null, status: "none" }));
+      expect(screen.getByRole("button", { name: /安装 Codex/ })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers a retry when the initial inventory reply is lost", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockReturnValueOnce(deferred<WinInstallStatus>().promise);
+    vi.useFakeTimers();
+    try {
+      renderWinHome();
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+      expect(screen.getByRole("button", { name: "重新检查" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("unlocks manual checks when the helper inventory reply is lost", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    renderWinHome();
+    const recheck = await screen.findByRole("button", { name: "重新检查" });
+    api.winStatus.mockReturnValueOnce(deferred<WinInstallStatus>().promise);
+    vi.useFakeTimers();
+    try {
+      await act(async () => recheck.click());
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+      expect(screen.getByRole("button", { name: "重新检查" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("manually checks Codex and Manager with automatic checks disabled", async () => {
@@ -482,6 +1077,8 @@ describe("WinHome state machine", () => {
       expect(api.winPerformUpdate).toHaveBeenCalledWith(
         true,
         {
+          currentPath: INSTALLED.path,
+          currentSource: INSTALLED.source,
           currentVersion: "1.0.0",
           latestVersion: "2.0.0",
           packageMoniker: "Codex_2.0.0_x64",
@@ -494,7 +1091,47 @@ describe("WinHome state machine", () => {
     );
   });
 
-  it("resumes an ordinary first install with its confirmed one-shot root", async () => {
+  it("shows a recovered Skydive result on the retained pause screen", async () => {
+    const id = "skydive:" + crypto.randomUUID();
+    sessionStorage.setItem("cam.win.skydive-request", id);
+    api.getPausedOperationSnapshot.mockResolvedValue({ ...ACTIVE_OPERATION, paused: true });
+    api.getOperationCompletion.mockResolvedValue({
+      id, kind: "launch-skydive", phase: "finishing", state: "succeeded",
+    });
+    renderWinHome();
+    expect(await screen.findByText("下载已暂停")).toBeInTheDocument();
+    expect(screen.getByText(/完成 Skydive 设置后/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+    expect(api.winLaunchSkydive).not.toHaveBeenCalled();
+  });
+
+  it("does not run periodic checks while a paused transfer is waiting for the user", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      api.getSettings.mockResolvedValue(settings({
+        checkOnStartup: false, periodicCheck: true, periodicCheckIntervalSeconds: 60,
+      }));
+      api.getPausedOperationSnapshot.mockResolvedValue({ ...ACTIVE_OPERATION, paused: true });
+      sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({
+        state: "unknown", token: ACTIVE_OPERATION.id,
+      }));
+      await act(async () => { renderWinHome(); });
+      expect(screen.getByText("下载已暂停")).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(api.winPlanUpdate).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("resumes the confirmed root without a competing startup check (after launch %s)", async (afterLaunch) => {
+    if (afterLaunch) {
+      api.getSettings.mockResolvedValue(settings({ checkOnStartup: true }));
+      api.getOperationSnapshot.mockResolvedValueOnce({
+        ...ACTIVE_OPERATION, kind: "launch-skydive", phase: "preparing", cancellable: false, progress: null,
+      });
+    }
     api.getPausedOperationSnapshot.mockResolvedValue({
       id: "ordinary-win-pause",
       kind: "update",
@@ -512,6 +1149,8 @@ describe("WinHome state machine", () => {
         installRoot: "D:\\Selected\\Codex",
         expectation: {
           platform: "windows",
+          currentPath: null,
+          currentSource: null,
           currentVersion: null,
           targetVersion: "1.5.0",
           packageMoniker: "Codex_1.5.0_x64",
@@ -523,13 +1162,16 @@ describe("WinHome state machine", () => {
 
     const user = userEvent.setup();
     renderWinHome();
-    expect(await screen.findByText("下载已暂停")).toBeInTheDocument();
+    expect(await screen.findByText("下载已暂停", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(api.winPlanUpdate).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "继续" }));
     await waitFor(() =>
       expect(api.winPerformUpdate).toHaveBeenCalledWith(
         true,
         {
+          currentPath: null,
+          currentSource: null,
           currentVersion: null,
           latestVersion: "1.5.0",
           packageMoniker: "Codex_1.5.0_x64",
@@ -540,6 +1182,184 @@ describe("WinHome state machine", () => {
         "install",
       ),
     );
+  });
+
+  it.each(["portable", "msix"] as const)("requires confirmation before reinstalling %s as the same MSIX version", async (source) => {
+    const portable = {
+      ...INSTALLED,
+      source: "portable" as const,
+      path: "D:\\Portable\\Codex",
+      packageFamilyName: null,
+    };
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "msix" }));
+    const current = source === "portable" ? portable : INSTALLED;
+    api.winStatus.mockResolvedValue({ installed: current, status: "managed" });
+    api.historicalReleaseCatalog.mockResolvedValue({
+      repository: "Wangnov/codex-app-mirror",
+      platform: "windows",
+      architecture: "x64",
+      releases: [{
+        tag: "codex-app-1.0.0",
+        version: "1.0.0",
+        publishedAt: "2026-01-01T00:00:00Z",
+        assets: [{
+          name: "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0.Msix",
+          size: 2048,
+          architecture: "x64",
+          format: "msix",
+          packageVersion: "1.0.0.0",
+        }],
+      }],
+    });
+    api.winInstallHistoricalRelease.mockResolvedValue(PERFORM_OK);
+    const user = userEvent.setup();
+    renderWinHome();
+    if (source === "portable") {
+      await user.click(await screen.findByRole("button", { name: "切换到 MSIX" }));
+      await user.click(await screen.findByRole("button", { name: /1\.0\.0.*切换到 MSIX/ }));
+      expect(screen.getByText(/通过启动检查后才会移除旧程序/)).toBeInTheDocument();
+    } else {
+      await user.click(await screen.findByRole("button", { name: /选择安装版本/ }));
+      await user.click(await screen.findByRole("button", { name: /1\.0\.0.*可重新安装修复/ }));
+      expect(screen.getByText(/重新安装当前版本并检查/)).toBeInTheDocument();
+    }
+    const keep = screen.getByRole("switch", { name: /保留 MSIX 安装包/ });
+    expect(keep).not.toBeChecked();
+    await user.click(keep);
+    expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", {
+      name: source === "portable" ? "切换到 MSIX" : "重新下载并修复",
+    }));
+    await waitFor(() =>
+      expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
+        expect.objectContaining({ version: current.version }),
+        false,
+        {
+          currentPath: current.path,
+          currentVersion: current.version,
+          currentSource: current.source,
+          targetMode: "msix",
+          keepInstaller: true,
+        },
+        "win-op-1",
+        undefined,
+      ),
+    );
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("confirms a change to Portable for a local MSIX without offering to save it again", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, windowsInstallMode: "portable" }));
+    const fileName = "OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0.Msix";
+    const path = "D:\\Downloads\\" + fileName;
+    api.historicalPickLocalPackage.mockResolvedValue({
+      path, fileName, assetName: fileName, size: 2048,
+      releaseTag: "local-signed-1.0.0", version: "1.0.0",
+      architecture: "x64", format: "msix", packageVersion: "1.0.0.0",
+    });
+    api.winInstallHistoricalRelease.mockResolvedValue(PERFORM_OK);
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /选择安装版本/ }));
+    await user.click(screen.getByRole("button", { name: /从本地安装包安装/ }));
+    expect(await screen.findByText(/通过启动检查后会移除 MSIX/)).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: /保留 MSIX 安装包/ })).not.toBeInTheDocument();
+    expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "改用免安装版" }));
+    expect(await screen.findByText("选择安装位置")).toBeInTheDocument();
+    expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    api.winPickInstallDir.mockResolvedValueOnce("D:\\Selected\\Codex");
+    await user.click(screen.getByRole("button", { name: /浏览/ }));
+    await waitFor(() =>
+      expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
+        expect.objectContaining({ localPath: path }),
+        false,
+        expect.objectContaining({ currentSource: "msix", targetMode: "portable" }),
+        "win-op-1",
+        "D:\\Selected\\Codex",
+      ),
+    );
+  });
+
+  it("offers an explicit portable alternative after a fresh MSIX administrator denial", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "win-op-1", kind: "update", phase: "committing", state: "msix-admin-denied",
+    });
+    api.winPerformUpdate.mockRejectedValue({
+      code: "msix_admin_required", message: "0x80073D28",
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /安装 Codex/ }));
+    expect(await screen.findByText(/以管理员身份运行/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "改用免安装版" })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull();
+    expect(api.winPerformUpdate).toHaveBeenCalledTimes(1);
+
+    const persisted = settings({ checkOnStartup: false, periodicCheck: !DEFAULT_SETTINGS.periodicCheck });
+    api.getSettingsStrict.mockResolvedValueOnce(persisted);
+    api.setSettings.mockImplementationOnce(async (next: AppSettings) => next);
+    api.winPlanUpdate.mockResolvedValue(report({
+      installed: null, plan: { ...PLAN_UPDATE, currentVersion: null, route: "portable-fallback" },
+    }));
+    api.winPerformUpdate.mockResolvedValue(PERFORM_OK);
+    await user.click(screen.getByRole("button", { name: "改用免安装版" }));
+    expect(api.setSettings).toHaveBeenCalledWith({ ...persisted, windowsInstallMode: "portable" });
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: /安装 Codex/ }));
+    await user.click(await screen.findByRole("button", { name: /安装到默认位置/ }));
+    await waitFor(() => expect(api.winPerformUpdate).toHaveBeenLastCalledWith(
+      true, expect.objectContaining({ route: "portable-fallback" }),
+      DEFAULT_SETTINGS.installRoot, "win-op-1", "install",
+    ));
+  });
+
+  it.each([true, false])("recovers an administrator denial after reload with an empty probe, online=%s", async (online) => {
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({ state: "unknown", token: "denied" }));
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    if (online) api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    else api.winPlanUpdate.mockRejectedValue(new Error("offline"));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "denied", kind: "update", phase: "committing", state: "msix-admin-denied",
+    });
+    renderWinHome();
+    expect(await screen.findByRole("button", { name: "改用免安装版" })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull();
+    if (!online) {
+      api.setSettings.mockImplementationOnce(async (next: AppSettings) => next);
+      api.historicalReleaseCatalog.mockRejectedValueOnce(new Error("offline"));
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "改用免安装版" }));
+      // With neither host metadata nor an online plan, choose the CPU first.
+      await user.click(await screen.findByRole("button", { name: "x64" }));
+      await user.click(screen.getByRole("button", { name: /从本地安装包安装/ }));
+      expect(api.historicalPickLocalPackage).toHaveBeenCalledWith("windows", "x64");
+      expect(api.winInstallHistoricalRelease).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps the retry guard if an administrator denial could not rule out MSIX registration", async () => {
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "win-op-1", kind: "update", phase: "committing", state: "outcome-unknown",
+    });
+    api.winPerformUpdate.mockRejectedValue({
+      code: "msix_admin_required", message: "0x80073D28",
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /安装 Codex/ }));
+    expect(await screen.findByText(/以管理员身份运行/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "改用免安装版" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /安装 Codex/ })).not.toBeInTheDocument();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toContain("win-op-1");
   });
 
   it("routes a selected GitHub MSIX through the tracked downgrade installer", async () => {
@@ -597,6 +1417,7 @@ describe("WinHome state machine", () => {
           currentPath: INSTALLED.path,
           currentVersion: INSTALLED.version,
           currentSource: INSTALLED.source,
+          targetMode: "msix",
         },
         "win-op-1",
         undefined,
@@ -655,7 +1476,7 @@ describe("WinHome state machine", () => {
     expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
       expect.objectContaining({ releaseTag: "codex-app-0.9.0" }),
       true,
-      { currentPath: null, currentVersion: null, currentSource: null },
+      { currentPath: null, currentVersion: null, currentSource: null, targetMode: "msix" },
       "win-install-op-1",
       DEFAULT_SETTINGS.installRoot,
     );
@@ -667,6 +1488,8 @@ describe("WinHome state machine", () => {
       currentPath: "D:\\Confirmed\\Codex",
       currentVersion: "0.8.0",
       currentSource: "portable",
+      targetMode: "msix" as const,
+      keepInstaller: true,
     };
     const selection = {
       releaseTag: "codex-app-0.9.0",
@@ -731,6 +1554,11 @@ describe("WinHome state machine", () => {
     expect(screen.getByText("下载已暂停")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
 
+    api.winInstallHistoricalRelease.mockRejectedValueOnce({ code: "cancelled", message: "download cancelled" });
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    expect(await screen.findByText("下载已暂停")).toBeInTheDocument();
+    expect(api.winDiscardDownload).not.toHaveBeenCalled();
+    api.armDestructive.mockResolvedValueOnce("resumed-after-folder-cancel");
     await user.click(screen.getByRole("button", { name: "继续" }));
     await waitFor(() =>
       expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
@@ -740,8 +1568,10 @@ describe("WinHome state machine", () => {
           currentPath: confirmedExpectation.currentPath,
           currentVersion: confirmedExpectation.currentVersion,
           currentSource: confirmedExpectation.currentSource,
+          targetMode: "msix",
+          keepInstaller: true,
         },
-        "resumed-historical-win",
+        "resumed-after-folder-cancel",
         "D:\\Fallback\\Codex",
       ),
     );
@@ -795,7 +1625,7 @@ describe("WinHome state machine", () => {
       expect(api.winInstallHistoricalRelease).toHaveBeenCalledWith(
         expect.objectContaining({ releaseTag: "codex-app-0.9.0" }),
         true,
-        { currentPath: null, currentVersion: null, currentSource: null },
+        { currentPath: null, currentVersion: null, currentSource: null, targetMode: "portable" },
         "win-install-op-1",
         DEFAULT_SETTINGS.installRoot,
       ),
@@ -850,7 +1680,7 @@ describe("WinHome state machine", () => {
           localPath: `C:\\Downloads\\${assetName}`,
         }),
         true,
-        { currentPath: null, currentVersion: null, currentSource: null },
+        { currentPath: null, currentVersion: null, currentSource: null, targetMode: "msix" },
         "win-install-op-1",
         DEFAULT_SETTINGS.installRoot,
       ),
@@ -946,6 +1776,90 @@ describe("WinHome state machine", () => {
     }
   });
 
+  it.each([
+    ["retry", /过几分钟再从 Manager/],
+    ["reselect", /重新选择本地官方安装包/],
+    ["copy-local", /将官方安装包复制到本机普通文件夹/],
+  ] as const)("keeps the Skydive receipt retry until the record is present (%s)", async (skydiveRepair, hint) => {
+    api.getSettings.mockResolvedValue(settings({
+      askBefore: false, portableSkydiveControls: true, windowsInstallMode: "portable",
+    }));
+    const ready = { installed: portable, status: "managed" as const, portableSkydive: true };
+    api.winStatus.mockResolvedValue(ready);
+    api.winPlanUpdate.mockResolvedValueOnce(report({ installed: portable })).mockResolvedValue(
+      report({ installed: portable, plan: { ...PLAN_UPDATE, upToDate: true, latestVersion: portable.version } }),
+    );
+    api.winPerformUpdate.mockResolvedValue({
+      ...PERFORM_OK, action: "portable-fallback", installed: portable, skydiveRepair,
+      skydiveExpectedReceiptId: "a".repeat(64),
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开 Skydive" })).toBeInTheDocument();
+    expect(screen.getByText(/已更新|已安装/, { selector: ".rb-title" })).toBeInTheDocument();
+    if (skydiveRepair === "reselect") {
+      const result = screen.getByText(/已更新|已安装/, { selector: ".rb-title" }).closest(".resultbar");
+      await user.click(within(result as HTMLElement).getByTitle("关闭"));
+      await waitFor(() => expect(screen.queryByText(/已更新|已安装/, { selector: ".rb-title" })).not.toBeInTheDocument());
+      expect(screen.getByText(hint)).toBeInTheDocument();
+    }
+    const launch = await screen.findByRole("button", { name: "启动 Codex" });
+    await user.click(launch);
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    api.winStatus.mockRejectedValueOnce(new Error("temporary inventory failure"));
+    await user.click(launch);
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "重新检查" }));
+    expect(await screen.findByRole("button", { name: "打开 Skydive" })).toBeInTheDocument();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    api.winStatus.mockResolvedValueOnce({ installed: null, status: "none" });
+    await user.click(await screen.findByRole("button", { name: "启动 Codex" }));
+    await waitFor(() => expect(screen.queryByText(hint)).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "重新检查" }));
+    expect(await screen.findByRole("button", { name: "打开 Skydive" })).toBeInTheDocument();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    api.winStatus.mockResolvedValueOnce({
+      ...ready, installed: { ...portable, version: "26.1218.6710.0" },
+    });
+    await user.click(await screen.findByRole("button", { name: "启动 Codex" }));
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "重新检查" }));
+    expect(await screen.findByRole("button", { name: "打开 Skydive" })).toBeInTheDocument();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    api.winStatus.mockResolvedValueOnce({ ...ready, skydiveReceiptId: "b".repeat(64) });
+    await user.click(await screen.findByRole("button", { name: "启动 Codex" }));
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    api.winStatus.mockResolvedValue({ ...ready, skydiveReceiptId: "a".repeat(64) });
+    await user.click(await screen.findByRole("button", { name: "启动 Codex" }));
+    await waitFor(() => expect(screen.queryByText(hint)).not.toBeInTheDocument());
+  });
+
+  it("distinguishes a redirected installation from a package that only needs a local copy", async () => {
+    api.getSettings.mockResolvedValue(settings({
+      askBefore: false, portableSkydiveControls: true, windowsInstallMode: "portable",
+    }));
+    api.winStatus.mockResolvedValue({ installed: portable, status: "managed", portableSkydive: false });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: portable }));
+    api.winPerformUpdate.mockResolvedValue({
+      ...PERFORM_OK, action: "portable-fallback", installed: portable, skydiveRepair: "move-install",
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    expect(await screen.findByText(/当前安装位置不支持 Skydive/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打开 Skydive" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/过几分钟再从 Manager|将官方安装包复制到本机/)).not.toBeInTheDocument();
+    api.winPerformUpdate.mockResolvedValueOnce({
+      ...PERFORM_OK, action: "none", stage: { ...PERFORM_OK.stage, upToDate: true },
+    });
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    expect(api.winPerformUpdate).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/当前安装位置不支持 Skydive/)).toBeInTheDocument();
+  });
+
   it("keeps the installation successful when reopening with launch variables fails", async () => {
     api.getSettings.mockResolvedValue(settings({ askBefore: false }));
     api.winPerformUpdate.mockResolvedValue({ ...PERFORM_OK, relaunchFailed: true });
@@ -957,7 +1871,7 @@ describe("WinHome state machine", () => {
   });
 
   it("keeps partial-install guidance aligned with the rendered recovery action", async () => {
-    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false, portableSkydiveControls: true }));
     api.winStatus
       .mockResolvedValueOnce({ installed: null, status: "none" })
       .mockResolvedValue({ installed: INSTALLED, status: "external" });
@@ -970,6 +1884,7 @@ describe("WinHome state machine", () => {
       );
     api.winPerformUpdate.mockResolvedValue({
       ...PERFORM_OK,
+      skydiveRepair: "retry",
       message: "installed; managed record failed",
       outcome: emptyOperationOutcome({
         primaryOk: true,
@@ -987,6 +1902,7 @@ describe("WinHome state machine", () => {
     expect(
       await screen.findByText(/请点「开始管理」，勿重复安装/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/Skydive 图标的校验记录暂时不可用/)).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "开始管理" }),
     ).toBeInTheDocument();
@@ -1004,6 +1920,272 @@ describe("WinHome state machine", () => {
       })
       .closest("details");
     expect(diagnostics).not.toHaveAttribute("open");
+  });
+
+  it.each(["managed", "external"] as const)("lets the user keep the %s MSIX if the failed handoff directory is gone", async (status) => {
+    api.winStatus.mockResolvedValue({ installed: INSTALLED, status });
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({
+      state: "present", token: "failed-switch", portable: { path: "D:\\Gone", version: "2.0.0" },
+    }));
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "继续使用 MSIX" }));
+    await waitFor(() => expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull());
+    expect(await screen.findByText(/D:\\Gone.*快捷方式/)).toBeInTheDocument();
+    expect(await screen.findByRole("button", {
+      name: status === "managed" ? /立即更新/ : "开始管理",
+    })).toBeEnabled();
+    expect(api.winAdopt).not.toHaveBeenCalled();
+    expect(api.winAdoptPath).not.toHaveBeenCalled();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps recovery when a different managed build occupies the same portable path", async () => {
+    const path = "D:\\Codex";
+    const installed = { ...INSTALLED, source: "portable", path };
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({
+      state: "present", token: "replaced", portable: { path, version: "2.0.0" },
+    }));
+    api.winStatus.mockResolvedValue({ installed, status: "managed" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed }));
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "重新检查" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始管理" })).toBeEnabled());
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toContain("replaced");
+    expect(api.winAdoptPath).not.toHaveBeenCalled();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("only dismisses a missing portable handoff after a second confirmed absence", async () => {
+    const user = userEvent.setup();
+    const path = "D:\\Gone";
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({
+      state: "present", token: "missing-handoff", portable: { path, version: "2.0.0" },
+    }));
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none", missingRecoveryPath: path });
+    renderWinHome();
+    const finish = await screen.findByRole("button", { name: "结束恢复" });
+    expect(api.winStatus).toHaveBeenCalledWith("missing-handoff");
+    expect(screen.queryByRole("button", { name: /安装 Codex/ })).not.toBeInTheDocument();
+    api.winStatus.mockResolvedValueOnce({ installed: null, status: "none" });
+    await user.click(finish);
+    expect(await screen.findByRole("button", { name: "重新检查" })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "重新检查" }));
+    await user.click(await screen.findByRole("button", { name: "结束恢复" }));
+    expect(await screen.findByRole("button", { name: /安装 Codex/ })).toBeEnabled();
+    expect(sessionStorage.getItem("cam.win.provenance-recovery")).toBeNull();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("uses the adopted portable receipt, ignoring the previous MSIX (%s)", async (hasSkydiveReceipt) => {
+    const target = { ...INSTALLED, path: "D:\\Codex", source: "portable" as const, version: "2.0.0" };
+    api.getSettings.mockResolvedValue(settings({ askBefore: false, portableSkydiveControls: true }));
+    api.winPerformUpdate.mockResolvedValue({
+      ...PERFORM_OK, installed: target, action: "portable-fallback", skydiveRepair: "copy-local",
+      outcome: emptyOperationOutcome({
+        primaryOk: true, appState: "present", installClass: "external",
+        provenance: { state: "failed", detail: "write failed" },
+        cleanup: { state: "failed", detail: "kept MSIX" },
+        recoveryActions: ["record_provenance"],
+      }),
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    await user.click(await screen.findByRole("button", { name: "开始管理" }));
+    const hint = /将官方安装包复制到本机普通文件夹/;
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    const adopted = { installed: target, status: "managed" as const, msixRegistered: true, skydiveReceiptId: hasSkydiveReceipt ? "a".repeat(64) : null };
+    api.winAdoptPath.mockResolvedValue(adopted);
+    api.winStatus.mockResolvedValue(adopted);
+    api.winPlanUpdate.mockResolvedValue(report({ installed: target }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "接管并检查" }));
+    expect(await screen.findByText(/开始菜单可能仍指向旧版/)).toBeInTheDocument();
+    expect(Boolean(screen.queryByText(hint))).toBe(!hasSkydiveReceipt);
+    if (!hasSkydiveReceipt) {
+      api.winStatus.mockResolvedValue({ ...adopted, skydiveReceiptId: "a".repeat(64) });
+      act(() => {
+        window.dispatchEvent(new CustomEvent(SETTINGS_CHANGED_EVENT, {
+          detail: settings({ portableSkydiveControls: true, codexLaunchArguments: "--lang=zh-CN" }),
+        }));
+      });
+      await waitFor(() => expect(screen.queryByText(hint)).not.toBeInTheDocument());
+    }
+  });
+
+  it.each([
+    ["rejection", "managed"], ["timeout", "managed"], ["wrong token", "managed"],
+    ["rejection", "external"], ["timeout", "external"], ["wrong token", "external"],
+  ] as const)("keeps a portable migration pending after a completion %s with MSIX status %s until recheck", async (failure, status) => {
+    const token = "portable-handoff";
+    const key = "cam.win.provenance-recovery";
+    const target = { path: "D:\\NewPortable", version: "2.0.0" };
+    sessionStorage.setItem(key, JSON.stringify({ state: "unknown", token }));
+    api.winStatus.mockResolvedValue({ ...STATUS_MANAGED, status });
+    if (failure === "timeout") api.getOperationCompletion.mockReturnValueOnce(deferred<OperationCompletion | null>().promise);
+    else if (failure === "rejection") api.getOperationCompletion.mockRejectedValueOnce(new Error("IPC unavailable"));
+    else api.getOperationCompletion.mockResolvedValueOnce({
+      id: "unrelated", kind: "update", phase: "finishing", state: "succeeded",
+    });
+    api.getOperationCompletion.mockResolvedValue({
+      id: token, kind: "update", phase: "finishing", state: "succeeded", portableRecovery: target,
+    });
+    vi.useFakeTimers();
+    try {
+      renderWinHome();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_010); });
+    } finally { vi.useRealTimers(); }
+
+    expect(api.getOperationCompletion).toHaveBeenCalledWith(token);
+    expect(sessionStorage.getItem(key)).toContain(token);
+    expect(screen.queryByRole("button", { name: /立即更新/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "开始管理" })).toBeNull();
+    expect(screen.getByText(/暂时无法确认 Codex 是否已写入磁盘/)).toHaveTextContent("重新检查");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "重新检查" }));
+    expect(await screen.findByRole("button", { name: "开始管理" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "继续使用 MSIX" })).toBeEnabled();
+    expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual({ state: "present", token, portable: target });
+    expect(api.winAdopt).not.toHaveBeenCalled();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("hides manual adoption after a failed completion lookup until a retry rules out a handoff", async () => {
+    const token = "unresolved-empty-inventory";
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({ state: "unknown", token }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.getOperationCompletion.mockRejectedValueOnce(new Error("IPC unavailable")).mockResolvedValue(null);
+    const user = userEvent.setup();
+    renderWinHome();
+    const retry = await screen.findByRole("button", { name: "重新检查" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    expect(screen.queryByRole("button", { name: /手动选择位置/ })).toBeNull();
+    await user.click(retry);
+    expect(await screen.findByRole("button", { name: /手动选择位置/ })).toBeEnabled();
+    expect(api.getOperationCompletion).toHaveBeenCalledTimes(2);
+    expect(api.winAdoptPath).not.toHaveBeenCalled();
+  });
+
+  it.each(["managed", "external"] as const)("keeps a portable handoff in memory when storage is full and MSIX is %s", async (status) => {
+    const key = "cam.win.provenance-recovery";
+    const target = { path: "D:\\NewPortable", version: "2.0.0" };
+    api.getSettings.mockResolvedValue(settings({ checkOnStartup: false }));
+    api.winStatus.mockResolvedValue({ installed: null, status: "none" });
+    api.winPlanUpdate.mockResolvedValue(report({ installed: null }));
+    api.winPerformUpdate.mockImplementationOnce(async () => {
+      api.winStatus.mockResolvedValue({ ...STATUS_MANAGED, status });
+      api.winPlanUpdate.mockResolvedValue(report({ installed: INSTALLED }));
+      throw new Error("lost install reply");
+    });
+    api.getOperationCompletion.mockResolvedValue({
+      id: "win-op-1", kind: "update", phase: "finishing", state: "succeeded", portableRecovery: target,
+    });
+    const user = userEvent.setup();
+    renderWinHome();
+    const install = await screen.findByRole("button", { name: /安装 Codex/ });
+    const write = Storage.prototype.setItem;
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+      if (name === key) throw new DOMException("Storage full", "QuotaExceededError");
+      write.call(this, name, value);
+    });
+    try {
+      await user.click(install);
+      expect(api.getOperationCompletion).toHaveBeenCalledWith("win-op-1");
+      expect(sessionStorage.getItem(key)).toBeNull();
+      expect(await screen.findByRole("button", { name: "继续使用 MSIX" })).toBeEnabled();
+      await user.click(screen.getByRole("button", { name: "开始管理" }));
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(dialog.getAllByText(target.path).length).toBeGreaterThan(0);
+      expect(api.winAdopt).not.toHaveBeenCalled();
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it("offers ordinary external adoption after a retry confirms no portable handoff", async () => {
+    const token = "external-msix";
+    const key = "cam.win.provenance-recovery";
+    sessionStorage.setItem(key, JSON.stringify({ state: "unknown", token }));
+    api.winStatus.mockResolvedValue({ ...STATUS_MANAGED, status: "external" });
+    api.getOperationCompletion.mockRejectedValueOnce(new Error("IPC unavailable")).mockResolvedValue(null);
+    api.winAdopt.mockResolvedValue(STATUS_MANAGED);
+    const user = userEvent.setup();
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "重新检查" }));
+    expect(api.getOperationCompletion).toHaveBeenCalledTimes(2);
+    await user.click(await screen.findByRole("button", { name: "开始管理" }));
+    expect(api.winAdopt).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it("does not clear a newer handoff when an external adoption button was already visible", async () => {
+    const token = "new-handoff";
+    const key = "cam.win.provenance-recovery";
+    api.winStatus.mockResolvedValue({ ...STATUS_MANAGED, status: "external" });
+    api.getOperationCompletion.mockRejectedValue(new Error("IPC unavailable"));
+    renderWinHome();
+    const staleAdopt = await screen.findByRole("button", { name: "开始管理" });
+    sessionStorage.setItem(key, JSON.stringify({ state: "unknown", token }));
+    await userEvent.setup().click(staleAdopt);
+    await waitFor(() => expect(api.getOperationCompletion).toHaveBeenCalledWith(token));
+    expect(await screen.findByRole("button", { name: "重新检查" })).toBeEnabled();
+    expect(api.winAdopt).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(key)).toContain(token);
+  });
+
+  it.each([true, false])("releases a managed MSIX guard with no portable target when installation started: %s", async (started) => {
+    const token = "msix-without-handoff";
+    const key = "cam.win.provenance-recovery";
+    sessionStorage.setItem(key, JSON.stringify({ state: "unknown", token }));
+    api.getOperationCompletion.mockResolvedValue(started ? {
+      id: token, kind: "update", phase: "finishing", state: "succeeded",
+    } : null);
+    renderWinHome();
+    expect(await screen.findByRole("button", { name: /立即更新/ })).toBeEnabled();
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(api.winPerformUpdate).not.toHaveBeenCalled();
+  });
+
+  it("offers to manage the new portable path when the old MSIX is still registered", async () => {
+    const portable = {
+      ...INSTALLED, path: "D:\\Codex", source: "portable" as const, version: "2.0.0",
+    };
+    api.getSettings.mockResolvedValue(settings({ askBefore: false }));
+    api.winPerformUpdate.mockResolvedValue({
+      ...PERFORM_OK, installed: portable, action: "portable-fallback",
+      outcome: emptyOperationOutcome({
+        primaryOk: true, appState: "present", installClass: "external",
+        provenance: { state: "failed", detail: "write failed" },
+        cleanup: { state: "failed", detail: "kept original MSIX" },
+        recoveryActions: ["record_provenance"],
+      }),
+    });
+    api.winAdoptPath.mockResolvedValue({ installed: portable, status: "managed", msixRegistered: true });
+    const user = userEvent.setup();
+    const first = renderWinHome();
+    await user.click(await screen.findByRole("button", { name: /立即更新/ }));
+    expect(await screen.findByText(/请点「开始管理」，勿重复安装/)).toBeInTheDocument();
+    expect(screen.queryByText(/手动移除/)).not.toBeInTheDocument();
+    first.unmount();
+    // A renderer replaced mid-install knows only its token. Recovery must
+    // also work without the original JS invocation returning a report.
+    sessionStorage.setItem("cam.win.provenance-recovery", JSON.stringify({ state: "unknown", token: "win-op-1" }));
+    api.getOperationCompletion.mockResolvedValue({
+      id: "win-op-1", kind: "update", phase: "finishing", state: "succeeded",
+      portableRecovery: { path: portable.path, version: portable.version },
+    });
+    renderWinHome();
+    await user.click(await screen.findByRole("button", { name: "开始管理" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getAllByText(portable.path).length).toBeGreaterThan(0);
+    await user.click(dialog.getByRole("button", { name: "接管并检查" }));
+    expect(api.winAdoptPath).toHaveBeenCalledWith(portable.path, portable.version);
+    expect(api.winAdopt).not.toHaveBeenCalled();
+    expect(await screen.findByText(/开始菜单可能仍指向旧版/)).toBeInTheDocument();
   });
 
   it("keeps English backend prose collapsed in a non-English partial-install UI", async () => {
@@ -1573,6 +2755,29 @@ describe("WinHome state machine", () => {
         screen.queryByRole("dialog", { name: "选择安装版本" }),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("can cancel verification after downloading all bytes but cannot pause it", async () => {
+    const user = userEvent.setup();
+    api.getOperationSnapshot.mockResolvedValue({
+      ...ACTIVE_OPERATION,
+      phase: "verifying",
+      progress: { downloaded: 100, total: 100, source: "mirror.example" },
+    });
+    renderWinHome();
+    await screen.findByText("正在验证安装包…");
+    expect(screen.getByRole("button", { name: "暂停" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(api.winCancelDownload).toHaveBeenCalledWith(ACTIVE_OPERATION.id);
+  });
+
+  it("stops offering cancellation when verification hands off to installation", async () => {
+    const completed = { ...ACTIVE_OPERATION, progress: { downloaded: 100, total: 100, source: "mirror.example" } };
+    api.getOperationSnapshot.mockResolvedValue(completed);
+    renderWinHome();
+    await screen.findByText("正在验证安装包…");
+    api.getOperationSnapshot.mockResolvedValue({ ...completed, phase: "applying", cancellable: false });
+    await waitFor(() => expect(screen.getByRole("button", { name: "取消" })).toBeDisabled(), { timeout: 3000 });
   });
 
   it.each([

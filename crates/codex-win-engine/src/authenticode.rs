@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use crate::process::{hidden_command, run_capturing, RunLimits};
 use crate::EngineError;
+
+// Verifying a full Store package (or both bundled binaries) can hash hundreds
+// of MiB and fetch the certificate chain. Keep a hard deadline, independent
+// of the short PowerShell inventory probes.
+#[cfg(windows)]
+pub(crate) const SIGNATURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 // The mirror currently serves Store-re-signed MSIX packages; add a separate
 // exact direct-signing anchor here if the Windows source changes in the future.
@@ -32,11 +39,6 @@ impl AuthenticodeReport {
     pub fn is_valid_openai(&self) -> bool {
         self.trusted && self.publisher_is_openai
     }
-}
-
-#[cfg(windows)]
-fn ps_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
 }
 
 #[cfg(any(windows, test))]
@@ -93,7 +95,7 @@ fn report_from_json(json: &str) -> Result<AuthenticodeReport, EngineError> {
 }
 
 #[cfg(windows)]
-fn powershell_exe() -> PathBuf {
+pub(crate) fn powershell_exe() -> PathBuf {
     std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .map(|windir| {
@@ -122,28 +124,64 @@ const AUTHENTICODE_REPORT_PROJECTION: &str = r#"
 "#;
 
 #[cfg(windows)]
-fn authenticode_script(path: &Path) -> String {
+fn authenticode_script() -> String {
     format!(
         r#"
 $ErrorActionPreference = 'Stop'
 $securityModule = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
 Import-Module $securityModule -ErrorAction Stop
-$sig = Get-AuthenticodeSignature -LiteralPath {path}
+# A scanner can briefly hold the downloaded MSIX. Retry only sharing and
+# lock violations, under the original cancellable process deadline.
+for ($retry = 0; ; $retry++) {{
+  try {{
+    $sig = Get-AuthenticodeSignature -LiteralPath $env:CAM_AUTHENTICODE_INPUT
+    break
+  }} catch {{
+    if ($retry -ge 12 -or $_.Exception.HResult -notin 0x80070020, 0x80070021) {{ throw }}
+    Start-Sleep -Seconds 5
+  }}
+}}
 {report_projection}
 "#,
-        path = ps_quote(&path.to_string_lossy()),
         report_projection = AUTHENTICODE_REPORT_PROJECTION,
     )
 }
 
+// Pass the native path as data, even for an offline package or a user
+// directory whose name includes characters interpreted by PowerShell.
 #[cfg(windows)]
-pub fn verify_openai_authenticode(path: &Path) -> Result<AuthenticodeReport, EngineError> {
-    log::info!("Authenticode verification start");
-    let script = authenticode_script(path);
-
+fn authenticode_command(path: &Path, script: &str) -> std::process::Command {
     let mut command = hidden_command(powershell_exe());
-    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-    let output = run_capturing(command, RunLimits::probe(), None).map_err(|e| {
+    command.env("CAM_AUTHENTICODE_INPUT", path).args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        script,
+    ]);
+    command
+}
+
+pub fn verify_openai_authenticode(path: &Path) -> Result<AuthenticodeReport, EngineError> {
+    verify_openai_authenticode_with_cancel(path, None)
+}
+
+#[cfg(windows)]
+pub fn verify_openai_authenticode_with_cancel(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<AuthenticodeReport, EngineError> {
+    verify_with_timeout(path, cancel, SIGNATURE_TIMEOUT)
+}
+
+#[cfg(windows)]
+pub(crate) fn verify_with_timeout(
+    path: &Path,
+    cancel: Option<&AtomicBool>,
+    timeout: std::time::Duration,
+) -> Result<AuthenticodeReport, EngineError> {
+    log::info!("Authenticode verification start");
+    let command = authenticode_command(path, &authenticode_script());
+    let output = run_capturing(command, RunLimits::total(timeout), cancel).map_err(|e| {
         EngineError::Authenticode(format!("Get-AuthenticodeSignature: {}", e.message()))
     })?;
 
@@ -171,7 +209,10 @@ pub fn verify_openai_authenticode(path: &Path) -> Result<AuthenticodeReport, Eng
 }
 
 #[cfg(not(windows))]
-pub fn verify_openai_authenticode(_path: &Path) -> Result<AuthenticodeReport, EngineError> {
+pub fn verify_openai_authenticode_with_cancel(
+    _path: &Path,
+    _cancel: Option<&AtomicBool>,
+) -> Result<AuthenticodeReport, EngineError> {
     log::info!("Authenticode verification start");
     log::error!("Authenticode verification failed error=unsupported-platform");
     Ok(AuthenticodeReport {
@@ -236,9 +277,57 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn authenticode_retries_only_transient_file_locks() {
+        let path = std::path::Path::new(r"C:\本地 [1]\O’Neill's Codex.msix");
+        let script = super::authenticode_script();
+        assert!(!script.contains("Neill"));
+        // Exercise the production script with a deterministic lock sequence.
+        // A rejected signature must be returned unchanged, with no more retries.
+        let fixture = r#"
+function Start-Sleep { param($Seconds) }
+function Get-AuthenticodeSignature {
+  param($LiteralPath)
+  if (!$LiteralPath -or $LiteralPath -cne $env:CAM_AUTHENTICODE_INPUT) { throw 'wrong verification path' }
+  $script:calls++
+  if ($script:calls -le $errors.Count) {
+    throw [System.IO.IOException]::new('test', $errors[$script:calls - 1])
+  }
+  @{ Status = 'HashMismatch' }
+}
+"#;
+        let test = format!(
+            r#"
+{fixture}
+$verify = {{ {script} }}
+$calls = 0
+$errors = @(0x80070020, 0x80070021)
+$report = & $verify | ConvertFrom-Json
+if ($calls -ne 3 -or $report.status -ne 'HashMismatch') {{ exit 1 }}
+$calls = 0
+$errors = @(0x80070005)
+try {{ & $verify; exit 2 }} catch {{ if ($calls -ne 1 -or $_.Exception.HResult -ne 0x80070005) {{ exit 3 }} }}
+$calls = 0
+$errors = @(0x80070020) * 20
+try {{ & $verify; exit 4 }} catch {{ if ($calls -ne 13 -or $_.Exception.HResult -ne 0x80070020) {{ exit 5 }} }}
+exit 0
+"#
+        );
+        let output = super::authenticode_command(path, &test)
+            .output()
+            .expect("run Authenticode retry fixture");
+        assert!(
+            output.status.success(),
+            "retry fixture failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn authenticode_script_runs_in_constrained_language() {
         let path = std::env::current_exe().expect("resolve current test executable");
-        let production_script = super::authenticode_script(&path);
+        let production_script = super::authenticode_script();
         let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
@@ -249,8 +338,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'ConstrainedLanguage') {{
 "#,
             production_script = production_script,
         );
-        let output = super::hidden_command(super::powershell_exe())
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        let output = super::authenticode_command(&path, &script)
             .output()
             .expect("run constrained-language Authenticode script");
         assert!(

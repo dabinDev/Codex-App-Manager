@@ -59,10 +59,10 @@ import {
   ManualExistingInstallSheet,
   type ManualExistingCandidate,
 } from "./ManualExistingInstall";
-import { ProgressScreen, type PausedDownload } from "./ProgressScreen";
+import { ProgressScreen, SnapshotError, type PausedDownload } from "./ProgressScreen";
 import { useDownloadProgress } from "./useDownloadProgress";
 import { useFocusRecheck, installIdentity } from "./useFocusRecheck";
-import { useOperationReattach } from "./useOperationReattach";
+import { readSnapshot, useOperationReattach } from "./useOperationReattach";
 import {
   InstallOtherVersionEntry,
   InstallOtherVersionSheet,
@@ -127,7 +127,7 @@ function MacHome({
 }) {
   const { t, lang } = useI18n();
   const [report, setReport] = useState<MacUpdateReport | null>(null);
-  const [status, setStatus] = useState<MacInstallStatus | null>(null);
+  const [status, applyStatus] = useState<MacInstallStatus | null>(null);
   // Several coexisting Codex-lineage installs: ambient adoption refuses, the
   // explicit picker becomes the primary action (see the external button row).
   const ambiguousInstall = (status?.ambiguousPaths?.length ?? 0) > 1;
@@ -139,6 +139,7 @@ function MacHome({
     to: string;
   } | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [busy, setBusy] = useState<MacBusy>(null);
   // Async checks and installs can overlap while the version sheet is open.
   // Track ownership synchronously so an older check cannot clear the progress
@@ -168,6 +169,14 @@ function MacHome({
   const [statusLoaded, setStatusLoaded] = useState(false);
   // Whether it failed (e.g. unsupported platform) — so we don't offer install.
   const [statusFailed, setStatusFailed] = useState(false);
+  const statusRequest = useRef(0);
+  const setStatus = useCallback((value: MacInstallStatus) => {
+    statusRequest.current++;
+    applyStatus(value);
+    setStatusLoaded(true);
+    setStatusFailed(false);
+    if (value.status === "external") setOtherVersionOpen(false);
+  }, []);
   // Whether a fresh install just completed — show a done state with an explicit
   // 〔打开 Codex〕 instead of auto-launching.
   const [justInstalled, setJustInstalled] = useState(false);
@@ -209,19 +218,24 @@ function MacHome({
     onError: setActionError,
   });
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async (bounded = false) => {
+    const request = ++statusRequest.current;
     try {
-      const next = await managerApi.macStatus();
+      // Bound only the read. A reply after timeout must not overwrite a newer install.
+      const read = () => managerApi.macStatus();
+      const next = await (bounded ? readSnapshot(read) : read());
+      if (request !== statusRequest.current) return null;
       setStatus(next);
-      if (next.status === "external") setOtherVersionOpen(false);
-      setStatusFailed(false);
+      return next;
     } catch {
       // e.g. unsupported platform — record the failure so we don't offer install.
-      setStatusFailed(true);
-    } finally {
-      setStatusLoaded(true);
+      if (request === statusRequest.current) {
+        setStatusFailed(true);
+        setStatusLoaded(true);
+      }
+      return null;
     }
-  }, []);
+  }, [setStatus]);
 
   // Re-plan AND re-detect in the same breath: everything on screen (and the
   // perform expectation) must come from one coherent moment. Refreshing only
@@ -239,11 +253,13 @@ function MacHome({
     try {
       const [r] = await Promise.all([
         managerApi.macPlanUpdate(),
-        refreshStatus(),
+        refreshStatus(true),
       ]);
+      if (busyOwnerRef.current !== owner) return false;
       setReport(r);
       return true;
     } catch (cause) {
+      if (busyOwnerRef.current !== owner) return false;
       // Drop any stale plan so a failed re-check can't keep driving "立即更新"
       // off an outdated currentBuild/latestBuild.
       setReport(null);
@@ -261,31 +277,26 @@ function MacHome({
     Promise.all([check(), managerUpdatePrompt.check()]);
 
   useEffect(() => {
-    void (async () => {
-      const s = await managerApi.getSettings().catch(() => DEFAULT_SETTINGS);
-      setSettings(s);
-      void refreshStatus();
-      // Skip the startup check when an install/update is already mid-flight —
-      // reattach owns the screen until that lease ends.
-      const snap = await Promise.resolve()
-        .then(() => managerApi.getOperationSnapshot())
-        .catch(() => null);
-      if (snap && (snap.kind === "install" || snap.kind === "update")) {
-        return;
-      }
-      if (s.checkOnStartup) {
-        void check();
-      }
-    })();
-  }, [check, refreshStatus]);
-
-  useEffect(() => {
+    let disposed = false;
     const onSettingsChanged = (event: Event) => {
+      // An explicit settings change supersedes a still pending startup read.
+      disposed = true;
       setSettings((event as CustomEvent<AppSettings>).detail);
+      setSettingsLoaded(true);
     };
     window.addEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
-    return () =>
+    void (async () => {
+      const s = await readSnapshot(() => managerApi.getSettingsStrict()).catch(() => ({
+        ...DEFAULT_SETTINGS, checkOnStartup: false, periodicCheck: false,
+      }));
+      if (disposed) return;
+      setSettings(s);
+      setSettingsLoaded(true);
+    })();
+    return () => {
+      disposed = true;
       window.removeEventListener(SETTINGS_CHANGED_EVENT, onSettingsChanged);
+    };
   }, []);
 
   // The snapshot/busy values the focus listener (a long-lived subscription)
@@ -304,18 +315,29 @@ function MacHome({
 
   // After renderer reload: query OperationSnapshot, rebuild progress listeners
   // by operation id, and poll until the backend lease ends.
-  useOperationReattach({
+  const retryAttach = useOperationReattach({
+    // Plan only after the same lease check that restores transfers. A
+    // separate startup query could return a pre-uninstall installation.
+    readyForIdle: settingsLoaded,
+    onIdle: () => {
+      if (settings.checkOnStartup) void checkRef.current();
+      else void refreshStatus(true);
+    },
     startDlListen,
     applySnapshotProgress,
     resetStop,
     setBusy: (next) => {
+      if (next === "launch" || next === "skydive") return; // Windows-only operations
       busyOwnerRef.current += 1;
       busyRef.current = next;
       setBusy(next);
     },
     setPaused,
-    onOperationEnded: () => {
-      void checkRef.current();
+    onOperationEnded: (_kind, _result, hasPause) => {
+      // Cancelling after a resume returns straight to Home. Read the local
+      // install now without replacing the paused transfer's original target.
+      if (hasPause || !settings.checkOnStartup) void refreshStatus(true);
+      else void checkRef.current();
     },
     isLocallyBusy: () => {
       const b = busyRef.current;
@@ -324,7 +346,8 @@ function MacHome({
   });
 
   useEffect(() => {
-    if (!settings.periodicCheck) return;
+    // The first local read starts only after the native lease is resolved.
+    if (!settings.periodicCheck || !statusLoaded || paused) return;
     const intervalMs = Math.max(
       60_000,
       settings.periodicCheckIntervalSeconds * 1000,
@@ -334,7 +357,7 @@ function MacHome({
       void checkRef.current();
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [settings.periodicCheck, settings.periodicCheckIntervalSeconds]);
+  }, [settings.periodicCheck, settings.periodicCheckIntervalSeconds, statusLoaded, paused]);
 
   // Re-check whenever the install identity (build OR path) differs from the
   // last checked snapshot — in EITHER direction, so a fresh external install
@@ -343,18 +366,14 @@ function MacHome({
   // plan would only fail the backend guard or mislead the card. Dropping any
   // open confirm sheet first: it was built for the OLD target.
   useFocusRecheck<MacInstallStatus>({
+    statusRequest,
     fetchStatus: () => managerApi.macStatus(),
-    onStatus: (st) => {
-      setStatus(st);
-      setStatusLoaded(true);
-      setStatusFailed(false);
-      if (st.status === "external") setOtherVersionOpen(false);
-    },
+    onStatus: setStatus,
     hasChecked: () => reportRef.current != null,
     checkedIdentity: () =>
       installIdentity(reportRef.current?.installed ?? null),
     identityOf: (st) => installIdentity(st.installed ?? null),
-    isBusy: () => busyRef.current != null,
+    isBusy: () => !statusLoaded || busyRef.current != null || paused !== null,
     onIdentityChanged: () => {
       setConfirmOpen(false);
       setOtherVersionOpen(false);
@@ -373,7 +392,7 @@ function MacHome({
     } finally {
       setBusy(null);
     }
-  }, [t]);
+  }, [setStatus, t]);
 
   const runInstall = useCallback(async (
     expectationOverride?: MacOrdinaryExpectation,
@@ -455,7 +474,7 @@ function MacHome({
       setBusy(null);
       resetStop();
     }
-  }, [report, check, startDlListen, resetStop, dlRef, downloadStopRef, t]);
+  }, [report, check, setStatus, startDlListen, resetStop, dlRef, downloadStopRef, t]);
 
   const runPerform = useCallback(async (
     expectationOverride?: MacOrdinaryExpectation,
@@ -664,6 +683,7 @@ function MacHome({
       status,
       settings,
       check,
+      setStatus,
       refreshStatus,
       startDlListen,
       resetStop,
@@ -741,6 +761,12 @@ function MacHome({
       // a failed discard would leave a `.part` that the next update silently
       // resumes, contradicting the cancel.
       await managerApi.macDiscardDownload();
+      const current = await refreshStatus(true);
+      const prior = reportRef.current;
+      const changed = prior && current && installIdentity(prior.installed) !== installIdentity(current.installed);
+      if (changed || (!prior && settings.checkOnStartup)) {
+        void check();
+      }
       setPaused(null);
       setNotice({ title: t("progress.cancelled") });
     } catch (cause) {
@@ -756,7 +782,7 @@ function MacHome({
       pausedDiscardBusyRef.current = false;
       setPausedDiscardBusy(false);
     }
-  }, [t]);
+  }, [check, refreshStatus, settings.checkOnStartup, t]);
 
   const plan = report?.plan ?? null;
   // The report is one atomic backend snapshot (installed detected together
@@ -791,6 +817,7 @@ function MacHome({
     // is known — otherwise report.installed can drive an "update" entry that
     // bypasses the external→adopt boundary once status resolves to external.
     if (!statusLoaded) return "loading";
+    if (statusFailed) return "error";
     // Adoption status is local (macStatus) and must not depend on a successful
     // network check — surface "开始管理" before any network-dependent state so it
     // is never hidden (auto-check off / appcast error) or bypassed (update).
@@ -874,8 +901,6 @@ function MacHome({
     try {
       const next = await managerApi.macAdoptPath(manualExistingCandidate.path);
       setStatus(next);
-      setStatusLoaded(true);
-      setStatusFailed(false);
       setManualExistingOpen(false);
       setManualExistingCandidate(null);
       await check();
@@ -884,14 +909,15 @@ function MacHome({
     } finally {
       setManualExistingBusy(null);
     }
-  }, [check, manualExistingCandidate, t]);
+  }, [check, manualExistingCandidate, setStatus, t]);
 
   const skipCurrentUpdate = useCallback(async () => {
     if (!skippedCandidate) return;
     setActionError(null);
     try {
+      const current = await readSnapshot(() => managerApi.getSettingsStrict());
       const saved = await managerApi.setSettings({
-        ...settings,
+        ...current,
         skippedCodexUpdate: { ...skippedCandidate, skippedAt: Date.now() },
       });
       setSettings(saved);
@@ -901,7 +927,7 @@ function MacHome({
     } catch (cause) {
       setActionError(resolveFailure(cause, t));
     }
-  }, [settings, skippedCandidate, t]);
+  }, [skippedCandidate, t]);
   const onLaunch = () => {
     // Surface a failed open (stale path / backend error) via the error banner
     // like every other action, instead of an unhandled rejection with no feedback.
@@ -952,6 +978,7 @@ function MacHome({
   // per-char elements breaks its contextual letter joining.
   const splitHeadline = !isShimmer && dirOf(lang) === "ltr";
   useHomeMotion(scopeRef, scene, { splitHeadline, success });
+  const snapshotError = retryAttach ? <SnapshotError retry={retryAttach} /> : null;
 
   // ── progress (performing / installing / paused) takes over the whole screen ─
   if (busy === "perform" || busy === "install" || paused) {
@@ -966,7 +993,8 @@ function MacHome({
         dlSpeed={dlSpeed}
         installing={paused ? paused.kind === "install" : busy === "install"}
         downloadStop={downloadStop}
-        downloadStopBusy={downloadStopBusy || pausedDiscardBusy}
+        downloadStopBusy={downloadStopBusy || pausedDiscardBusy || (paused !== null && (busy === "perform" || busy === "install"))}
+        statusBanner={snapshotError}
         failure={actionError}
         onResume={resumeDownload}
         onPause={() => void requestDownloadStop("pause")}
@@ -987,6 +1015,7 @@ function MacHome({
       <div className="pop">
         <TopBar />
         <div className="scroll scroll-wide home-scroll home-complete" ref={scopeRef}>
+          {snapshotError}
           {actionError ? <FailureBanner failure={actionError} /> : null}
           {notice || needsRecord ? (
             <StatusBanner tone="warn">
@@ -1089,6 +1118,7 @@ function MacHome({
             onClose={() => setNotice(null)}
           />
         ) : null}
+        {snapshotError}
         {actionError ? <FailureBanner failure={actionError} /> : null}
 
         <div className="home-workspace">

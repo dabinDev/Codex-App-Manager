@@ -39,12 +39,13 @@ pub const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 /// Minimum survival window after spawning a portable binary for "launchable".
 pub const PORTABLE_LIVENESS_WINDOW: Duration = Duration::from_secs(3);
-/// Maximum wall-clock budget to wait for a portable Codex launch or post-install
-/// health check to open its main window. Cold machines, slower disks, or
-/// first-run Electron migrations can exceed 30s without indicating failure;
-/// immediate exits and modal startup errors still fail fast.
+/// Maximum time to wait for a regular portable launch to open its main window.
 pub const PORTABLE_STARTUP_WINDOW_SECS: u64 = 120;
 pub const PORTABLE_STARTUP_WINDOW: Duration = Duration::from_secs(PORTABLE_STARTUP_WINDOW_SECS);
+/// The first launch of a freshly extracted build can take several minutes on
+/// slower systems. Keep the same window and crash checks during this longer
+/// post-install budget so a slow cold start does not undo a valid install.
+pub const PORTABLE_INSTALL_STARTUP_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// Continuous survival required after MSIX shell activation — aligned with the
 /// portable liveness window so both routes reject the same class of crash-loops.
 /// MSIX shell activation only runs on Windows, but a cross-platform test
@@ -224,15 +225,15 @@ pub fn run_with_progress(
 // descendants may still hold a write handle. Do not spawn blocking reader
 // threads that outlive a timeout/cancellation or join them beyond the deadline.
 #[cfg(windows)]
-trait CapturePipe: Read + std::os::windows::io::AsRawHandle {}
+pub(crate) trait CapturePipe: Read + std::os::windows::io::AsRawHandle {}
 #[cfg(windows)]
 impl<T: Read + std::os::windows::io::AsRawHandle> CapturePipe for T {}
 #[cfg(unix)]
-trait CapturePipe: Read + std::os::fd::AsRawFd {}
+pub(crate) trait CapturePipe: Read + std::os::fd::AsRawFd {}
 #[cfg(unix)]
 impl<T: Read + std::os::fd::AsRawFd> CapturePipe for T {}
 
-fn prepare_pipe(pipe: &impl CapturePipe) -> io::Result<()> {
+pub(crate) fn prepare_pipe(pipe: &impl CapturePipe) -> io::Result<()> {
     #[cfg(unix)]
     {
         let fd = pipe.as_raw_fd();
@@ -248,7 +249,7 @@ fn prepare_pipe(pipe: &impl CapturePipe) -> io::Result<()> {
     Ok(())
 }
 
-fn read_available(pipe: &mut impl CapturePipe, buffer: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_available(pipe: &mut impl CapturePipe, buffer: &mut [u8]) -> io::Result<usize> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::{Foundation::ERROR_BROKEN_PIPE, System::Pipes::PeekNamedPipe};
@@ -478,6 +479,26 @@ pub(crate) fn spawn_and_check_startup_for_root(
     startup_window: Duration,
     require_window: bool,
 ) -> Result<LivenessResult, RunError> {
+    spawn_and_observe_startup_for_root(
+        command,
+        root,
+        liveness_window,
+        startup_window,
+        require_window,
+        |_| {},
+    )
+}
+
+/// Notify the owner of the initial child before the normal health checks
+/// settle. A replacement process must never inherit this association.
+pub(crate) fn spawn_and_observe_startup_for_root(
+    command: Command,
+    root: Option<&std::path::Path>,
+    liveness_window: Duration,
+    startup_window: Duration,
+    require_window: bool,
+    spawned: impl FnOnce(&Child),
+) -> Result<LivenessResult, RunError> {
     let mut root_probe;
     let mut root_cleanup;
     let (inspect_root, cleanup_root): (Option<RootWindowProbe<'_>>, Option<RootCleanup<'_>>) =
@@ -493,8 +514,10 @@ pub(crate) fn spawn_and_check_startup_for_root(
         } else {
             (None, None)
         };
-    spawn_and_check_startup_with_root(
-        command,
+    let child = spawn_quiet(command)?;
+    spawned(&child);
+    check_startup_with_root(
+        child,
         liveness_window,
         startup_window,
         require_window,
@@ -523,8 +546,38 @@ fn spawn_and_check_startup_with(
     )
 }
 
+fn spawn_quiet(mut command: Command) -> Result<Child, RunError> {
+    // A chatty broken payload cannot fill pipes or pollute test output.
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| RunError::Spawn(e.to_string()))
+}
+
+#[cfg(test)]
 fn spawn_and_check_startup_with_root(
-    mut command: Command,
+    command: Command,
+    liveness_window: Duration,
+    startup_window: Duration,
+    require_window: bool,
+    inspect: impl FnMut(u32) -> crate::startup_window::StartupWindow,
+    inspect_root: Option<RootWindowProbe<'_>>,
+    cleanup_root: Option<RootCleanup<'_>>,
+) -> Result<LivenessResult, RunError> {
+    check_startup_with_root(
+        spawn_quiet(command)?,
+        liveness_window,
+        startup_window,
+        require_window,
+        inspect,
+        inspect_root,
+        cleanup_root,
+    )
+}
+
+fn check_startup_with_root(
+    mut child: Child,
     liveness_window: Duration,
     startup_window: Duration,
     require_window: bool,
@@ -532,13 +585,6 @@ fn spawn_and_check_startup_with_root(
     mut inspect_root: Option<RootWindowProbe<'_>>,
     mut cleanup_root: Option<RootCleanup<'_>>,
 ) -> Result<LivenessResult, RunError> {
-    // Detach stdio so a chatty broken payload cannot fill pipes and block, and
-    // so unit tests that use console tools (e.g. whoami) do not pollute output.
-    command.stdout(Stdio::null());
-    command.stderr(Stdio::null());
-    let mut child = command
-        .spawn()
-        .map_err(|e| RunError::Spawn(e.to_string()))?;
     let started = Instant::now();
     let deadline = started + liveness_window;
     let startup_deadline = started + startup_window;
@@ -981,12 +1027,21 @@ mod tests {
     }
 
     #[test]
-    fn immediate_exit_fails_fast_even_with_120s_startup_window() {
+    fn post_install_startup_budget_is_bounded_and_reported() {
+        assert_eq!(PORTABLE_INSTALL_STARTUP_WINDOW, Duration::from_secs(900));
+        assert_eq!(
+            startup_timeout_message(PORTABLE_INSTALL_STARTUP_WINDOW),
+            "Codex did not open its main window within 900 seconds"
+        );
+    }
+
+    #[test]
+    fn immediate_exit_fails_fast_even_with_post_install_startup_window() {
         let started = Instant::now();
         let result = spawn_and_check_startup_with(
             immediate_exit_command(7),
             PORTABLE_LIVENESS_WINDOW,
-            PORTABLE_STARTUP_WINDOW,
+            PORTABLE_INSTALL_STARTUP_WINDOW,
             true,
             |_| crate::startup_window::StartupWindow {
                 ready: false,

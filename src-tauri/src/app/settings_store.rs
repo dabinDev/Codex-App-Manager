@@ -4,7 +4,7 @@
 //! Codex bundle), mirroring `provenance::ProvenanceStore`.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::adapters::host;
 use crate::app::atomic_file::{self, LoadOutcome};
@@ -152,6 +152,9 @@ pub struct AppSettings {
     /// Disable Codex App's own embedded updater checks/downloads.
     #[serde(default)]
     pub disable_codex_self_updates: bool,
+    /// Automatically connect the original button on verified portable installs.
+    #[serde(default = "default_true")]
+    pub portable_skydive_controls: bool,
     /// Raw Windows command-line arguments for Codex launches and its shortcut.
     #[serde(default)]
     pub codex_launch_arguments: String,
@@ -230,6 +233,8 @@ struct RawAppSettings {
     custom_proxy_url: String,
     #[serde(default)]
     disable_codex_self_updates: bool,
+    #[serde(default = "default_true")]
+    portable_skydive_controls: bool,
     #[serde(default)]
     codex_launch_arguments: String,
     #[serde(default)]
@@ -285,6 +290,7 @@ impl Default for AppSettings {
             proxy_mode: ProxyMode::System,
             custom_proxy_url: String::new(),
             disable_codex_self_updates: false,
+            portable_skydive_controls: true,
             codex_launch_arguments: String::new(),
             codex_launch_environment: String::new(),
             skipped_codex_update: None,
@@ -339,6 +345,7 @@ impl RawAppSettings {
                 proxy_mode,
                 custom_proxy_url: self.custom_proxy_url,
                 disable_codex_self_updates: self.disable_codex_self_updates,
+                portable_skydive_controls: self.portable_skydive_controls,
                 codex_launch_arguments: self.codex_launch_arguments,
                 codex_launch_environment: self.codex_launch_environment,
                 skipped_codex_update: self.skipped_codex_update,
@@ -368,6 +375,24 @@ fn append_detail(health: &mut StoreLoadHealth, detail: String) {
 impl AppSettings {
     pub(crate) fn has_codex_customization(&self) -> bool {
         self.codex_locale_compatibility
+    }
+
+    /// Keep GUI, shortcut, theme and background launches on the same settings.
+    pub(crate) fn apply_launch_preferences(
+        &self,
+        target: &mut crate::domain::settings::AppSettings,
+    ) {
+        target.install_root.clone_from(&self.install_root);
+        target.disable_codex_self_updates = self.disable_codex_self_updates;
+        target.portable_skydive_controls = self.portable_skydive_controls;
+        target.locale.clone_from(&self.codex_locale);
+        target.locale_compatibility = self.codex_locale_compatibility;
+        target
+            .codex_launch_arguments
+            .clone_from(&self.codex_launch_arguments);
+        target
+            .codex_launch_environment
+            .clone_from(&self.codex_launch_environment);
     }
 
     pub fn normalize(&mut self) {
@@ -432,16 +457,30 @@ impl AppSettings {
         let Some(path) = store_path() else {
             log::error!("configuration corrupt which=settings detail=missing-data-dir");
             return (
-                Self::default(),
+                Self {
+                    portable_skydive_controls: false,
+                    ..Self::default()
+                },
                 StoreLoadHealth::corrupt("无法定位 settings.json 数据目录".to_string()),
             );
         };
-        let backup_available = atomic_file::backup_path(&path).exists();
-        if !path.exists() && !backup_available {
+        Self::load_at(&path)
+    }
+
+    fn load_at(path: &Path) -> (Self, StoreLoadHealth) {
+        // Treat only confirmed absence of both files as first use. A read
+        // error or a broken link must not reset an existing opt-out.
+        let backup = atomic_file::backup_path(path).symlink_metadata();
+        let backup_available = backup.is_ok();
+        if backup.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && path
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
             return (Self::default(), StoreLoadHealth::ok());
         }
 
-        let (raw, outcome) = atomic_file::read_with_recovery::<RawAppSettings>(&path);
+        let (raw, outcome) = atomic_file::read_with_recovery::<RawAppSettings>(path);
         let mut health = match outcome {
             LoadOutcome::Ok => StoreLoadHealth::ok(),
             LoadOutcome::RecoveredFromBak => {
@@ -475,6 +514,9 @@ impl AppSettings {
             None => Self::default(),
         };
         settings.normalize();
+        if !health.is_reliable() {
+            settings.portable_skydive_controls = false;
+        }
         (settings, health)
     }
 
@@ -489,11 +531,114 @@ impl AppSettings {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::config_health::ConfigStatus;
     use super::{
         AppSettings, ProxyMode, RawAppSettings, UpdateSource, CURRENT_SCHEMA_VERSION,
         DEFAULT_PERIODIC_CHECK_INTERVAL_SECONDS, MAX_PERIODIC_CHECK_INTERVAL_SECONDS,
         MIN_PERIODIC_CHECK_INTERVAL_SECONDS,
     };
+
+    #[test]
+    fn portable_skydive_controls_default_on_and_preserve_opt_out() {
+        let raw: RawAppSettings = serde_json::from_str("{}").unwrap();
+        assert!(raw.into_settings().0.portable_skydive_controls);
+        assert!(AppSettings::default().portable_skydive_controls);
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("portableSkydiveControls");
+        assert!(
+            serde_json::from_value::<AppSettings>(legacy)
+                .unwrap()
+                .portable_skydive_controls
+        );
+        let raw: RawAppSettings =
+            serde_json::from_str(r#"{"portableSkydiveControls":false}"#).unwrap();
+        let settings = raw.into_settings().0;
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["portableSkydiveControls"],
+            false
+        );
+        let mut domain = crate::domain::settings::AppSettings::new(String::new(), String::new());
+        settings.apply_launch_preferences(&mut domain);
+        assert!(!domain.portable_skydive_controls);
+        assert!(!domain.has_codex_launch_options());
+    }
+
+    #[test]
+    fn portable_launch_preferences_keep_locale_and_skydive_independent() {
+        let mut settings = AppSettings {
+            codex_locale: Some("zh-CN".into()),
+            codex_locale_compatibility: true,
+            ..AppSettings::default()
+        };
+        let mut target = crate::domain::settings::AppSettings::new(String::new(), String::new());
+        for enabled in [true, false] {
+            settings.portable_skydive_controls = enabled;
+            settings.apply_launch_preferences(&mut target);
+            assert_eq!(target.portable_skydive_controls, enabled);
+            assert_eq!(target.locale.as_deref(), Some("zh-CN"));
+            assert!(target.locale_compatibility);
+            assert!(target.has_codex_launch_options());
+        }
+        AppSettings::default().apply_launch_preferences(&mut target);
+        assert!(target.locale.is_none());
+        assert!(!target.locale_compatibility);
+    }
+
+    #[test]
+    fn inaccessible_settings_do_not_look_like_first_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fresh, health) = AppSettings::load_at(&dir.path().join("missing.json"));
+        assert_eq!(health.status, ConfigStatus::Ok);
+        assert!(fresh.portable_skydive_controls);
+
+        // An invalid path reliably produces a metadata error even as admin.
+        let invalid = dir.path().join("invalid\0settings.json");
+        let (settings, health) = AppSettings::load_at(&invalid);
+        assert_eq!(health.status, ConfigStatus::Corrupt);
+        assert!(!settings.portable_skydive_controls);
+    }
+
+    #[test]
+    fn a_newer_or_unknown_configuration_never_defaults_to_the_skydive_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for value in [
+            serde_json::json!({"schemaVersion": CURRENT_SCHEMA_VERSION + 1}),
+            serde_json::json!({"schemaVersion": CURRENT_SCHEMA_VERSION + 1, "portableSkydiveControls": true}),
+            serde_json::json!({"source": "future-update-source"}),
+        ] {
+            std::fs::write(&path, value.to_string()).unwrap();
+            let (settings, health) = AppSettings::load_at(&path);
+            assert!(!health.is_reliable());
+            assert!(!settings.portable_skydive_controls);
+        }
+    }
+
+    #[test]
+    fn automatic_backup_recovery_never_reenables_the_skydive_pipe() {
+        use super::atomic_file;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let enabled = br#"{"portableSkydiveControls":true,"codexLaunchArguments":"--test"}"#;
+        atomic_file::write_atomic(&path, enabled).unwrap();
+        assert!(AppSettings::load_at(&path).0.portable_skydive_controls);
+        atomic_file::write_atomic(&path, br#"{"portableSkydiveControls":false}"#).unwrap();
+        assert!(!AppSettings::load_at(&path).0.portable_skydive_controls);
+        for corrupt in [false, true] {
+            if corrupt {
+                std::fs::write(&path, b"{").unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let (settings, health) = AppSettings::load_at(&path);
+            assert_eq!(health.status, ConfigStatus::Recovered);
+            assert_eq!(settings.codex_launch_arguments, "--test");
+            assert!(!settings.portable_skydive_controls);
+        }
+    }
 
     #[test]
     fn launch_environment_defaults_empty_and_round_trips() {

@@ -13,6 +13,7 @@ pub struct AppSettings {
     /// Only a confirmed supplementary translation requires a renderer connection.
     #[serde(skip)]
     pub(crate) locale_compatibility: bool,
+    pub portable_skydive_controls: bool,
     pub codex_launch_arguments: String,
     pub codex_launch_environment: String,
 }
@@ -26,6 +27,7 @@ impl AppSettings {
             disable_codex_self_updates: false,
             locale: None,
             locale_compatibility: false,
+            portable_skydive_controls: true,
             codex_launch_arguments: String::new(),
             codex_launch_environment: String::new(),
         }

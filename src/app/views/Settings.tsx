@@ -131,6 +131,21 @@ export function Settings({
   const platform = currentPlatform();
   const win = platform === "windows";
   const mac = platform === "macos";
+  const [configHealth, setConfigHealth] =
+    useState<ConfigHealth & { shortcutSaveWarning?: boolean }>(OK_HEALTH);
+  const healthRead = useRef(0);
+  const shortcutRevision = useRef(0);
+  const [healthNotice, setHealthNotice] = useState<string | null>(null);
+  const onShortcutSync = useCallback((synced: boolean) => {
+    shortcutRevision.current++;
+    setHealthNotice(null);
+    setConfigHealth((h) => ({
+      ...h,
+      shortcutSyncPending: !synced,
+      // Keep a failed repair next to the action that first raised it.
+      shortcutSaveWarning: !synced && (h.shortcutSaveWarning || !h.shortcutSyncPending),
+    }));
+  }, []);
   const {
     settings: s,
     savedSettings,
@@ -142,7 +157,8 @@ export function Settings({
     hydrate,
     reset,
     setDraft,
-  } = useSettingsSaver(DEFAULT_SETTINGS);
+  } = useSettingsSaver(DEFAULT_SETTINGS, onShortcutSync);
+  const [loadFailure, setLoadFailure] = useState<"failed" | "retrying" | null>(null);
   const [defaultInstallRoot, setDefaultInstallRoot] = useState(DEFAULT_SETTINGS.installRoot);
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [autostartRead, setAutostartRead] = useState(0);
@@ -162,9 +178,7 @@ export function Settings({
   const [customIntervalOpen, setCustomIntervalOpen] = useState(false);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [currentSection, setCurrentSection] = useState("settings-source");
-  const [configHealth, setConfigHealth] = useState<ConfigHealth>(OK_HEALTH);
   const [healthBusy, setHealthBusy] = useState<string | null>(null);
-  const [healthNotice, setHealthNotice] = useState<string | null>(null);
   const [healthConfirm, setHealthConfirm] = useState<
     null | { kind: "restore" | "reset"; which: ConfigWhich }
   >(null);
@@ -177,11 +191,22 @@ export function Settings({
   const switchId = useId();
 
   const refreshHealth = useCallback(async () => {
-    try {
-      setConfigHealth(await managerApi.getConfigHealth());
-    } catch {
-      // Leave last-known health; surface via commandError only on explicit actions.
+    const read = ++healthRead.current;
+    const revision = shortcutRevision.current;
+    const health = await managerApi.getConfigHealth();
+    if (read !== healthRead.current) return false;
+    // A save can finish before the initial health read. Keep its shortcut
+    // result without losing unrelated backup or configuration warnings.
+    if (revision !== shortcutRevision.current) {
+      setConfigHealth((h) => ({
+        ...health,
+        shortcutSyncPending: h.shortcutSyncPending,
+        shortcutSaveWarning: h.shortcutSaveWarning,
+      }));
+      return false;
     }
+    setConfigHealth(health);
+    return !health.shortcutSyncPending;
   }, []);
 
   useEffect(() => {
@@ -192,9 +217,9 @@ export function Settings({
         if (!cancelled) hydrate(settings);
       })
       .catch(() => {
-        if (!cancelled) hydrate(DEFAULT_SETTINGS);
+        if (!cancelled) setLoadFailure("failed");
       });
-    void refreshHealth();
+    void refreshHealth().catch(() => undefined);
     if (win) {
       void managerApi.winDefaultInstallRoot().then(setDefaultInstallRoot).catch(() => undefined);
     }
@@ -210,6 +235,17 @@ export function Settings({
     }, (cause) => { if (active) setAutostartError(errorMessage(cause)); });
     return () => { active = false; };
   }, [autostartRead]);
+
+  const retryLoad = async () => {
+    setLoadFailure("retrying");
+    try {
+      reset(await managerApi.getSettings());
+      setLoadFailure(null);
+      void refreshHealth().catch(() => undefined);
+    } catch {
+      setLoadFailure("failed");
+    }
+  };
 
   useEffect(() => () => proxyProbe.current?.abort(), []);
 
@@ -230,29 +266,62 @@ export function Settings({
           : await managerApi.resetConfig(which);
       setConfigHealth(next);
       // Re-read verified health + reload settings so the form matches disk.
-      const verified = await managerApi.getConfigHealth();
-      setConfigHealth(verified);
+      const verified = await refreshHealth();
+      const revision = shortcutRevision.current;
+      if (which === "settings") {
+        setEnvironmentDraft(null);
+        setSubmittedEnvironment(null);
+        setEnvironmentError(null);
+        setProxyDraft(null);
+        setProxySubmitted(null);
+        setProxyError(null);
+      }
       try {
         reset(await managerApi.getSettings());
-        if (which === "settings") {
-          setEnvironmentDraft(null);
-          setSubmittedEnvironment(null);
-          setEnvironmentError(null);
-          setProxyDraft(null);
-          setProxySubmitted(null);
-          setProxyError(null);
-        }
       } catch {
-        // Settings reload is best-effort after provenance-only ops.
+        if (which === "settings") {
+          setLoadFailure("failed");
+          return;
+        }
       }
-      setHealthNotice(t("settings.health.verified"));
+      if (verified && revision === shortcutRevision.current) setHealthNotice(t("settings.health.verified"));
     } catch (cause) {
       setCommandError(errorMessage(cause));
-      await refreshHealth();
+      await refreshHealth().catch(() => undefined);
     } finally {
       setHealthBusy(null);
     }
   };
+
+  const retryConfigShortcuts = async () => {
+    setHealthBusy("shortcuts");
+    setCommandError(null);
+    setHealthNotice(null);
+    try {
+      const health = await managerApi.retryConfigShortcuts();
+      healthRead.current++;
+      setConfigHealth((h) => ({
+        ...health,
+        shortcutSaveWarning: health.shortcutSyncPending && h.shortcutSaveWarning,
+      }));
+      if (!health.shortcutSyncPending) setHealthNotice(t("settings.health.verified"));
+    } catch (cause) {
+      setCommandError(errorMessage(cause));
+    } finally {
+      setHealthBusy(null);
+    }
+  };
+
+  const retryShortcutButton = (
+    <button
+      className="linkbtn"
+      type="button"
+      disabled={Boolean(healthBusy) || saveStatus === "saving"}
+      onClick={retryConfigShortcuts}
+    >
+      {healthBusy === "shortcuts" ? t("settings.saving") : t("settings.retry")}
+    </button>
+  );
 
   const pickInstallRoot = async () => {
     setCommandError(null);
@@ -409,6 +478,23 @@ export function Settings({
 
   const whichLabel = (which: ConfigWhich) =>
     which === "settings" ? t("settings.health.settings") : t("settings.health.provenance");
+
+  if (loadFailure) {
+    return (
+      <div className="pop">
+        <NavBar title={t("settings.title")} onBack={onBack} />
+        <div className="scroll view">
+          <div className="banner err" role="alert">
+            <Icon name="alert" />
+            <span>{t("settings.loadError")}</span>
+            <button className="linkbtn" disabled={loadFailure === "retrying"} onClick={retryLoad}>
+              {t("settings.retry")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pop">
@@ -656,7 +742,29 @@ export function Settings({
                 </div>
               ) : null}
             </div>}
+            {win && configHealth.shortcutSaveWarning && (
+              <div className="banner warn" role="status">
+                <Icon name="alert" />
+                <span>{t("settings.windows.shortcutWarning")}</span>
+                {retryShortcutButton}
+              </div>
+            )}
             <div className="list">
+              {win && (
+                <div className="row">
+                  <span className="rtext">
+                    <span className="rtitle" id={`${switchId}-skydive-controls`}>
+                      {t("settings.windows.skydiveControls")}
+                    </span>
+                    <span className="rsub">{t("settings.windows.skydiveControlsDesc")}</span>
+                  </span>
+                  <Toggle
+                    ariaLabelledBy={`${switchId}-skydive-controls`}
+                    checked={s.portableSkydiveControls}
+                    onChange={(enabled) => update({ ...s, portableSkydiveControls: enabled })}
+                  />
+                </div>
+              )}
               {win && <div className="row" style={{ display: "block" }}>
                 <label className="rtitle" htmlFor={`${switchId}-launch-arguments`}>
                   {t("settings.windows.launchArguments")}
@@ -1082,6 +1190,13 @@ export function Settings({
         {/* 更多 */}
         <div className="group">
           <h2 className="group-h" id="settings-more" tabIndex={-1}>{t("settings.more.header")}</h2>
+          {win && configHealth.shortcutSyncPending && !configHealth.shortcutSaveWarning && (
+            <div className="banner warn" role="alert">
+              <Icon name="alert" />
+              <span>{t("settings.health.shortcutPending")}</span>
+              {retryShortcutButton}
+            </div>
+          )}
           <div className="list">
             <button
               className="row maintenance-toggle"

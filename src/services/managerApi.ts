@@ -18,6 +18,7 @@ import type {
   ConfigWhich,
   Diagnostics,
   HistoricalInstallSelection,
+  HistoricalResumeExpectation,
   HistoricalReleaseArchitecture,
   HistoricalReleaseCatalog,
   ImageGenerationRequest,
@@ -52,6 +53,7 @@ type CodexLaunchProxyCheck =
   | { status: "connected"; url: string }
   | { status: "invalidAddress" | "unreachable" };
 export const SETTINGS_CHANGED_EVENT = "cam:settings-changed";
+type SettingsSave = AppSettings & { launchShortcutSynced?: boolean };
 const DEFAULT_PERIODIC_CHECK_INTERVAL_SECONDS = 15 * 60;
 const MIN_PERIODIC_CHECK_INTERVAL_SECONDS = 60;
 const MAX_PERIODIC_CHECK_INTERVAL_SECONDS = 7 * 24 * 60 * 60;
@@ -200,6 +202,9 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
     signedOnly: true,
     proxyMode,
     customProxyUrl,
+    portableSkydiveControls: raw.portableSkydiveControls === undefined
+      ? DEFAULT_SETTINGS.portableSkydiveControls
+      : raw.portableSkydiveControls === true,
     codexLaunchArguments: typeof raw.codexLaunchArguments === "string" ? raw.codexLaunchArguments : "",
     codexLaunchEnvironment: typeof raw.codexLaunchEnvironment === "string" ? raw.codexLaunchEnvironment : "",
     disableCodexSelfUpdates:
@@ -569,7 +574,11 @@ function guardWinStatus(status: WinInstallStatus): WinInstallStatus {
   if (
     !isRecord(s) ||
     typeof s.status !== "string" ||
-    (s.installed !== null && !(isRecord(s.installed) && typeof s.installed.version === "string"))
+    (s.portableSkydive !== undefined && typeof s.portableSkydive !== "boolean") ||
+    (s.skydiveReceiptId != null && (typeof s.skydiveReceiptId !== "string" || !/^[0-9a-f]{64}$/.test(s.skydiveReceiptId))) ||
+    (s.missingRecoveryPath !== undefined && typeof s.missingRecoveryPath !== "string") ||
+    (s.installed !== null &&
+      !(isRecord(s.installed) && typeof s.installed.version === "string"))
   ) {
     throw contractError("Windows install status");
   }
@@ -1241,7 +1250,7 @@ export const managerApi = {
   async winInstallHistoricalRelease(
     selection: HistoricalInstallSelection,
     blockUpdates: boolean,
-    expected: { currentPath: string | null; currentVersion: string | null; currentSource: string | null },
+    expected: Omit<Extract<HistoricalResumeExpectation, { platform: "windows" }>, "platform">,
     operationToken?: OperationToken,
     installRoot?: string,
   ): Promise<WinPerformReport> {
@@ -1493,27 +1502,34 @@ export const managerApi = {
     if (!hasTauriRuntime()) {
       return localSettings();
     }
-    try {
-      return normalizeSettings(await invoke<AppSettings>("get_settings"));
-    } catch {
-      return localSettings();
-    }
+    // Editors save a full snapshot. A browser cache or first-run defaults
+    // cannot stand in for the user's native preferences after an IPC error.
+    return normalizeSettings(await invoke<AppSettings>("get_settings"));
   },
+  /**
+   * Read settings without converting a native storage failure into defaults.
+   * Automatic callers fail closed on a degraded store. The ordinary native
+   * getter still lets Settings display recovery actions for that store.
+   */
   async getSettingsStrict(): Promise<AppSettings> {
     if (!hasTauriRuntime()) return localSettings();
     return normalizeSettings(await invoke<AppSettings>("get_settings_strict"));
   },
-  async setSettings(next: AppSettings): Promise<AppSettings> {
-    const safe = normalizeSettings(next);
+  async setSettings(next: AppSettings): Promise<SettingsSave> {
+    const safe: SettingsSave = normalizeSettings(next);
+    delete safe.launchShortcutSynced;
     if (!hasTauriRuntime()) {
       localStorage.setItem(SETTINGS_LS, JSON.stringify(safe));
       emitSettingsChanged(safe);
       return safe;
     }
-    const saved = normalizeSettings(await invoke<AppSettings>("set_settings", { settings: safe }));
+    const { launchShortcutSynced, ...value } = await invoke<SettingsSave>(
+      "set_settings", { settings: safe },
+    );
+    const saved = normalizeSettings(value);
     localStorage.setItem(SETTINGS_LS, JSON.stringify(saved));
     emitSettingsChanged(saved);
-    return saved;
+    return typeof launchShortcutSynced === "boolean" ? { ...saved, launchShortcutSynced } : saved;
   },
   checkCodexLaunchProxy(url: string): Promise<CodexLaunchProxyCheck> {
     if (!hasTauriRuntime()) {
@@ -1620,7 +1636,15 @@ export const managerApi = {
     }
     return invoke<ConfigHealth>("reset_config", { which });
   },
-  async retryAncillary(request: AncillaryRetryRequest): Promise<AncillaryRetryReport> {
+  retryConfigShortcuts(): Promise<ConfigHealth> {
+    if (!hasTauriRuntime()) {
+      return Promise.resolve({ ...FALLBACK_CONFIG_HEALTH });
+    }
+    return invoke<ConfigHealth>("retry_config_shortcuts");
+  },
+  async retryAncillary(
+    request: AncillaryRetryRequest,
+  ): Promise<AncillaryRetryReport> {
     if (!hasTauriRuntime()) {
       return Promise.resolve({
         message: "browser-dev mock: ancillary retry ok",
@@ -1677,7 +1701,9 @@ export const managerApi = {
   },
   async winPerformUpdate(
     confirm: boolean,
-    expected?: {
+    expected: {
+      currentPath: string | null;
+      currentSource: string | null;
       currentVersion: string | null;
       latestVersion: string;
       packageMoniker: string;
@@ -1716,11 +1742,11 @@ export const managerApi = {
     const token = await managerApi.armDestructive("uninstall");
     return invoke<WinUninstallReport>("win_uninstall", { confirm, token, purgeUserData });
   },
-  winStatus(): Promise<WinInstallStatus> {
+  winStatus(recoveryToken?: OperationToken): Promise<WinInstallStatus> {
     if (!hasTauriRuntime()) {
       return Promise.resolve({ installed: WIN_FALLBACK_INSTALLED, status: "managed" });
     }
-    return invoke<WinInstallStatus>("win_status").then(guardWinStatus);
+    return invoke<WinInstallStatus>("win_status", recoveryToken ? { recoveryToken } : undefined).then(guardWinStatus);
   },
   winAdopt(): Promise<WinInstallStatus> {
     if (!hasTauriRuntime()) {
@@ -1741,7 +1767,7 @@ export const managerApi = {
     }
     return invoke<WinInstallStatus["installed"] | null>("win_pick_existing_install");
   },
-  winAdoptPath(path: string): Promise<WinInstallStatus> {
+  winAdoptPath(path: string, expectedVersion: string): Promise<WinInstallStatus> {
     if (!hasTauriRuntime()) {
       return Promise.resolve({
         installed: {
@@ -1755,7 +1781,10 @@ export const managerApi = {
         status: "managed",
       });
     }
-    return invoke<WinInstallStatus>("win_adopt_path", { path });
+    return invoke<WinInstallStatus>("win_adopt_path", { path, expectedVersion });
+  },
+  winLaunchSkydive(expectedPath: string, expectedVersion: string, requestId: string): Promise<void> {
+    return invoke<void>("win_launch_skydive", { expectedPath, expectedVersion, requestId });
   },
   // Open the installed Codex — explicit user action (mirrors macLaunch).
   winLaunch(): Promise<void> {
