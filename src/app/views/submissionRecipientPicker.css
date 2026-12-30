@@ -24,6 +24,10 @@
 .sub-picker-facets label { min-width: 0; white-space: nowrap; }
 .sub-picker-facets select { width: 100%; min-width: 0; padding: 5px; font: inherit; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 5px; }
 .sub-picker-flags { gap: 15px; flex-wrap: wrap; }
+.sub-picker-presets { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sub-picker-presets select, .sub-picker-preset-save input { min-height: 28px; padding: 4px 7px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.sub-picker-preset-save { display: inline-flex; align-items: center; gap: 5px; }
+.sub-picker-preset-save input { width: min(170px, 32vw); }
 .sub-picker-flags .mini-action[aria-pressed=true] { color: var(--accent-deep); border-color: var(--accent); background: var(--accent-tint); }
 .sub-picker-flags label, .sub-picker input[type=checkbox]:enabled { cursor: pointer; }
 .sub-picker-facets select { min-height: 32px; }

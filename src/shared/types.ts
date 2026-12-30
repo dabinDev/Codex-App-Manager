@@ -511,6 +511,20 @@ export interface ApiConfigWriteReport {
   errorCode: string | null;
 }
 
+export interface ApiConfigBackupSummary {
+  backupDir: string;
+  createdAtUnixMs: number;
+  files: { name: string; existed: boolean; size: number }[];
+}
+
+export interface ApiConfigRestoreReport {
+  backupDir: string;
+  undoBackupDir: string;
+  filesRestored: string[];
+  writeVerified: boolean;
+  codexWasRunning: boolean;
+}
+
 export type ApiConfigDestination = "codex" | "traecode" | "workbuddy";
 
 export interface WorkBuddyImportReport {

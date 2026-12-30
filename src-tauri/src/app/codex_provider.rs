@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use fs4::{FileExt as Fs4FileExt, TryLockError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -43,11 +43,14 @@ pub struct ProviderPaths {
 
 impl ProviderPaths {
     pub fn system() -> Result<Self, ProviderWriteError> {
+        let codex_home = crate::app::paths::codex_home_dir()
+            .ok_or(ProviderWriteError::PathUnavailable)?;
         Ok(Self {
-            codex_home: crate::app::paths::codex_home_dir()
-                .ok_or(ProviderWriteError::PathUnavailable)?,
-            backup_root: crate::app::paths::orange_backup_root()
-                .ok_or(ProviderWriteError::PathUnavailable)?,
+            // Keep snapshots beside the active Codex home. This makes a
+            // CODEX_HOME/profile switch unable to mix credentials or restore
+            // a backup created for another profile.
+            backup_root: codex_home.join(".codex-app-manager-backups"),
+            codex_home,
         })
     }
 }
@@ -91,6 +94,14 @@ pub enum ProviderWriteError {
     Io,
     #[error("CC Switch is unavailable")]
     CcSwitchUnavailable,
+    #[error("Codex configuration backup is invalid")]
+    BackupInvalid,
+    #[error("Codex configuration backup was not found")]
+    BackupNotFound,
+    #[error("Codex configuration backup is outside the managed directory")]
+    BackupUnsafe,
+    #[error("Codex configuration restore requires manual recovery")]
+    RecoveryRequired,
     #[error("this operation is not supported on the current platform")]
     UnsupportedPlatform,
     #[error(transparent)]
@@ -106,13 +117,17 @@ impl ProviderWriteError {
             Self::EmptyKey => "provider_empty_key",
             Self::Io => "provider_io",
             Self::CcSwitchUnavailable => "ccswitch_unavailable",
+            Self::BackupInvalid => "provider_backup_invalid",
+            Self::BackupNotFound => "provider_backup_not_found",
+            Self::BackupUnsafe => "provider_backup_unsafe",
+            Self::RecoveryRequired => "provider_recovery_required",
             Self::UnsupportedPlatform => "unsupported_platform",
             Self::ModelConfig(error) => error.code(),
         }
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupManifest {
     version: u32,
@@ -120,12 +135,38 @@ struct BackupManifest {
     files: Vec<BackupEntry>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupEntry {
-    name: &'static str,
+    name: String,
     existed: bool,
     sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderBackupSummary {
+    pub backup_dir: String,
+    pub created_at_unix_ms: u128,
+    pub files: Vec<ProviderBackupFileSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderBackupFileSummary {
+    pub name: String,
+    pub existed: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRestoreReport {
+    pub backup_dir: String,
+    pub undo_backup_dir: String,
+    pub files_restored: Vec<String>,
+    pub write_verified: bool,
+    pub codex_was_running: bool,
 }
 
 struct Preimage {
@@ -532,6 +573,253 @@ pub fn read_local_api_key() -> Option<String> {
     read_local_api_key_at(&home)
 }
 
+const PROVIDER_BACKUP_FILES: [&str; 3] = ["config.toml", "auth.json", CATALOG_NAME];
+
+fn backup_path_for_name(root: &Path, name: &str) -> Option<PathBuf> {
+    if !PROVIDER_BACKUP_FILES.contains(&name) || name.contains('/') || name.contains('\\') {
+        return None;
+    }
+    Some(root.join(name))
+}
+
+fn load_valid_backup(
+    root: &Path,
+    candidate: &Path,
+) -> Result<(PathBuf, BackupManifest), ProviderWriteError> {
+    let canonical_root = root.canonicalize().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            ProviderWriteError::BackupNotFound
+        } else {
+            ProviderWriteError::Io
+        }
+    })?;
+    let canonical = candidate.canonicalize().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            ProviderWriteError::BackupNotFound
+        } else {
+            ProviderWriteError::Io
+        }
+    })?;
+    if canonical.parent() != Some(canonical_root.as_path()) || !canonical.is_dir() {
+        return Err(ProviderWriteError::BackupUnsafe);
+    }
+    let manifest_path = canonical.join("manifest.json");
+    let manifest_metadata = fs::symlink_metadata(&manifest_path)
+        .map_err(|_| ProviderWriteError::BackupInvalid)?;
+    if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file() {
+        return Err(ProviderWriteError::BackupUnsafe);
+    }
+    let manifest: BackupManifest = serde_json::from_slice(
+        &fs::read(manifest_path).map_err(|_| ProviderWriteError::BackupInvalid)?,
+    )
+    .map_err(|_| ProviderWriteError::BackupInvalid)?;
+    if manifest.version != 1 || manifest.files.len() != PROVIDER_BACKUP_FILES.len() {
+        return Err(ProviderWriteError::BackupInvalid);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for entry in &manifest.files {
+        if backup_path_for_name(&canonical, &entry.name).is_none()
+            || !seen.insert(entry.name.clone())
+        {
+            return Err(ProviderWriteError::BackupInvalid);
+        }
+        let path = canonical.join(&entry.name);
+        let metadata = fs::symlink_metadata(&path);
+        if entry.existed {
+            let metadata = metadata.map_err(|_| ProviderWriteError::BackupInvalid)?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(ProviderWriteError::BackupUnsafe);
+            }
+            let bytes = fs::read(&path).map_err(|_| ProviderWriteError::BackupInvalid)?;
+            if entry.sha256.as_deref() != Some(sha256_hex(&bytes).as_str()) {
+                return Err(ProviderWriteError::BackupInvalid);
+            }
+        } else if metadata.is_ok() {
+            return Err(ProviderWriteError::BackupInvalid);
+        }
+    }
+    if seen.len() != PROVIDER_BACKUP_FILES.len() {
+        return Err(ProviderWriteError::BackupInvalid);
+    }
+    Ok((canonical, manifest))
+}
+
+pub fn list_provider_backups() -> Result<Vec<ProviderBackupSummary>, ProviderWriteError> {
+    let permit = begin_provider_write()?;
+    list_provider_backups_at(&permit.paths)
+}
+
+fn list_provider_backups_at(
+    paths: &ProviderPaths,
+) -> Result<Vec<ProviderBackupSummary>, ProviderWriteError> {
+    let mut result = Vec::new();
+    let entries = match fs::read_dir(&paths.backup_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(_) => return Err(ProviderWriteError::Io),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|_| ProviderWriteError::Io)?;
+        if !entry
+            .file_type()
+            .map_err(|_| ProviderWriteError::Io)?
+            .is_dir()
+        {
+            continue;
+        }
+        let Ok((path, manifest)) = load_valid_backup(&paths.backup_root, &entry.path()) else {
+            continue;
+        };
+        let files = manifest
+            .files
+            .iter()
+            .map(|file| ProviderBackupFileSummary {
+                name: file.name.clone(),
+                existed: file.existed,
+                size: if file.existed {
+                    fs::metadata(path.join(&file.name))
+                        .map(|m| m.len())
+                        .unwrap_or(0)
+                } else {
+                    0
+                },
+            })
+            .collect();
+        result.push(ProviderBackupSummary {
+            backup_dir: path.to_string_lossy().into_owned(),
+            created_at_unix_ms: manifest.created_at_unix_ms,
+            files,
+        });
+    }
+    result.sort_by(|a, b| b.created_at_unix_ms.cmp(&a.created_at_unix_ms));
+    Ok(result)
+}
+
+pub fn restore_provider_backup(
+    backup_dir: &str,
+    codex_was_running: bool,
+) -> Result<ProviderRestoreReport, ProviderWriteError> {
+    let permit = begin_provider_write()?;
+    let mut result = restore_provider_backup_with_permit(permit, backup_dir, codex_was_running)?;
+    result.codex_was_running = codex_was_running;
+    Ok(result)
+}
+
+pub fn validate_provider_backup(
+    permit: &ProviderWritePermit,
+    backup_dir: &str,
+) -> Result<(), ProviderWriteError> {
+    let _ = load_valid_backup(&permit.paths.backup_root, Path::new(backup_dir))?;
+    Ok(())
+}
+
+pub fn restore_provider_backup_with_permit(
+    permit: ProviderWritePermit,
+    backup_dir: &str,
+    codex_was_running: bool,
+) -> Result<ProviderRestoreReport, ProviderWriteError> {
+    let mut result = restore_provider_backup_at(&permit.paths, backup_dir)?;
+    result.codex_was_running = codex_was_running;
+    Ok(result)
+}
+
+fn restore_provider_backup_at(
+    paths: &ProviderPaths,
+    backup_dir: &str,
+) -> Result<ProviderRestoreReport, ProviderWriteError> {
+    let (backup, manifest) = load_valid_backup(&paths.backup_root, Path::new(backup_dir))?;
+    for entry in &manifest.files {
+        let destination = paths.codex_home.join(&entry.name);
+        reject_symlink(&destination)?;
+    }
+    let preimage = Preimage {
+        config: read_optional(&paths.codex_home.join("config.toml"))?,
+        auth: read_optional(&paths.codex_home.join("auth.json"))?,
+        catalog: read_optional(&paths.codex_home.join(CATALOG_NAME))?,
+    };
+    let undo_backup_dir = paths
+        .backup_root
+        .join(format!("{}-{}", unix_millis(), uuid::Uuid::new_v4()));
+    create_backup(&paths.backup_root, &undo_backup_dir, &preimage)
+        .map_err(|_| ProviderWriteError::Io)?;
+    let mutation = (|| -> Result<Vec<String>, ProviderWriteError> {
+        let mut restored = Vec::new();
+        for entry in &manifest.files {
+            let destination = paths.codex_home.join(&entry.name);
+            if entry.existed {
+                let bytes = fs::read(backup.join(&entry.name))
+                    .map_err(|_| ProviderWriteError::BackupInvalid)?;
+                replace_durable(&destination, &bytes, entry.name == "auth.json")
+                    .map_err(|_| ProviderWriteError::Io)?;
+            } else if destination.exists() {
+                fs::remove_file(&destination).map_err(|_| ProviderWriteError::Io)?;
+                destination
+                    .parent()
+                    .map_or(Ok(()), sync_dir)
+                    .map_err(|_| ProviderWriteError::Io)?;
+            }
+            restored.push(entry.name.clone());
+        }
+        Ok(restored)
+    })();
+    let restored = match mutation {
+        Ok(restored) => restored,
+        Err(error) => {
+            let rollback = restore_preimage(
+                &paths.codex_home.join("config.toml"),
+                &paths.codex_home.join("auth.json"),
+                &paths.codex_home.join(CATALOG_NAME),
+                &preimage,
+            );
+            if rollback.is_err()
+                || !verify_preimage(
+                    &paths.codex_home.join("config.toml"),
+                    &paths.codex_home.join("auth.json"),
+                    &paths.codex_home.join(CATALOG_NAME),
+                    &preimage,
+                )
+            {
+                return Err(ProviderWriteError::RecoveryRequired);
+            }
+            return Err(error);
+        }
+    };
+    let verified = manifest.files.iter().all(|entry| {
+        let path = paths.codex_home.join(&entry.name);
+        match (entry.existed, fs::read(path)) {
+            (false, Err(error)) if error.kind() == io::ErrorKind::NotFound => true,
+            (true, Ok(bytes)) => entry.sha256.as_deref() == Some(sha256_hex(&bytes).as_str()),
+            _ => false,
+        }
+    });
+    if !verified {
+        let rollback = restore_preimage(
+            &paths.codex_home.join("config.toml"),
+            &paths.codex_home.join("auth.json"),
+            &paths.codex_home.join(CATALOG_NAME),
+            &preimage,
+        );
+        if rollback.is_err()
+            || !verify_preimage(
+                &paths.codex_home.join("config.toml"),
+                &paths.codex_home.join("auth.json"),
+                &paths.codex_home.join(CATALOG_NAME),
+                &preimage,
+            )
+        {
+            return Err(ProviderWriteError::RecoveryRequired);
+        }
+        return Err(ProviderWriteError::Io);
+    }
+    Ok(ProviderRestoreReport {
+        backup_dir: backup.to_string_lossy().into_owned(),
+        undo_backup_dir: undo_backup_dir.to_string_lossy().into_owned(),
+        files_restored: restored,
+        write_verified: true,
+        codex_was_running: false,
+    })
+}
+
 pub fn read_local_api_key_at(codex_home: &Path) -> Option<String> {
     let value: serde_json::Value =
         serde_json::from_slice(&fs::read(codex_home.join("auth.json")).ok()?).ok()?;
@@ -594,17 +882,17 @@ fn create_backup(backup_root: &Path, backup_dir: &Path, preimage: &Preimage) -> 
         created_at_unix_ms: unix_millis(),
         files: vec![
             BackupEntry {
-                name: "config.toml",
+                name: "config.toml".into(),
                 existed: preimage.config.is_some(),
                 sha256: preimage.config.as_deref().map(sha256_hex),
             },
             BackupEntry {
-                name: "auth.json",
+                name: "auth.json".into(),
                 existed: preimage.auth.is_some(),
                 sha256: preimage.auth.as_deref().map(sha256_hex),
             },
             BackupEntry {
-                name: CATALOG_NAME,
+                name: CATALOG_NAME.into(),
                 existed: preimage.catalog.is_some(),
                 sha256: preimage.catalog.as_deref().map(sha256_hex),
             },
@@ -1271,6 +1559,55 @@ mod tests {
                 0o700
             );
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn provider_backups_can_be_listed_and_restored_with_manifest_verification() {
+        let (root, paths) = fixture("provider-history-restore");
+        let report = write_provider_files_at(&paths, "sk-new", false).unwrap();
+        let backup_dir = report.backup_dir.clone().unwrap();
+        let listed = list_provider_backups_at(&paths).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].backup_dir, backup_dir);
+        assert!(listed[0]
+            .files
+            .iter()
+            .any(|file| file.name == "auth.json" && file.existed));
+
+        fs::write(paths.codex_home.join("config.toml"), b"changed").unwrap();
+        let restored = restore_provider_backup_at(&paths, &backup_dir).unwrap();
+        assert!(restored.write_verified);
+        assert_ne!(restored.undo_backup_dir, backup_dir);
+        assert!(PathBuf::from(&restored.undo_backup_dir)
+            .join("manifest.json")
+            .is_file());
+        assert_eq!(
+            fs::read_to_string(paths.codex_home.join("config.toml")).unwrap(),
+            OLD_CONFIG
+        );
+        assert_eq!(
+            read_local_api_key_at(&paths.codex_home).as_deref(),
+            Some("old")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn provider_backup_rejects_path_traversal_and_tampered_manifest() {
+        let (root, paths) = fixture("provider-history-invalid");
+        assert!(matches!(list_provider_backups_at(&paths), Ok(_)));
+        assert!(matches!(
+            restore_provider_backup_at(&paths, "../outside"),
+            Err(ProviderWriteError::BackupNotFound | ProviderWriteError::BackupUnsafe)
+        ));
+        let report = write_provider_files_at(&paths, "sk-new", false).unwrap();
+        let backup = PathBuf::from(report.backup_dir.unwrap());
+        fs::write(backup.join("config.toml"), b"tampered").unwrap();
+        assert!(matches!(
+            restore_provider_backup_at(&paths, &backup.to_string_lossy()),
+            Err(ProviderWriteError::BackupInvalid)
+        ));
         let _ = fs::remove_dir_all(root);
     }
 

@@ -143,6 +143,29 @@ describe("API configuration IPC", () => {
     });
     expect(invokeMock).not.toHaveBeenCalled();
   });
+
+  it("validates configuration history and keeps restore paths in the desktop boundary", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const backupDir = "C:\\Users\\test\\.codex\\backups\\20261230-100000";
+    invokeMock
+      .mockResolvedValueOnce([{ backupDir, createdAtUnixMs: 1, files: [{ name: "config.toml", existed: true, size: 10 }] }])
+      .mockResolvedValueOnce({ backupDir, undoBackupDir: `${backupDir}-undo`, filesRestored: ["config.toml"], writeVerified: true, codexWasRunning: true });
+
+    await expect(managerApi.apiConfigBackups()).resolves.toEqual([
+      { backupDir, createdAtUnixMs: 1, files: [{ name: "config.toml", existed: true, size: 10 }] },
+    ]);
+    await expect(managerApi.apiConfigRestore(backupDir)).resolves.toEqual({
+      backupDir,
+      undoBackupDir: `${backupDir}-undo`,
+      filesRestored: ["config.toml"],
+      writeVerified: true,
+      codexWasRunning: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "api_config_backups");
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "api_config_restore", { backupDir });
+    await expect(managerApi.apiConfigRestore(" ")).rejects.toMatchObject({ code: "provider_backup_invalid" });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("manager self-update IPC", () => {

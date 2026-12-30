@@ -8,6 +8,8 @@ import type {
   ApiConfigKeyList,
   ApiConfigSession,
   ApiConfigWriteReport,
+  ApiConfigBackupSummary,
+  ApiConfigRestoreReport,
   CodexModelImportReport,
   AlignmentReport,
   AlignmentScan,
@@ -745,6 +747,28 @@ function guardApiConfigWrite(report: ApiConfigWriteReport): ApiConfigWriteReport
   return report;
 }
 
+function guardApiConfigBackups(value: unknown): ApiConfigBackupSummary[] {
+  if (!Array.isArray(value)) throw contractError("API configuration backup list");
+  if (!value.every((item) => isRecord(item) && typeof item.backupDir === "string" &&
+    typeof item.createdAtUnixMs === "number" && Number.isSafeInteger(item.createdAtUnixMs) && item.createdAtUnixMs >= 0 &&
+    Array.isArray(item.files) && item.files.every((file) => isRecord(file) &&
+      typeof file.name === "string" && typeof file.existed === "boolean" &&
+      typeof file.size === "number" && Number.isSafeInteger(file.size) && file.size >= 0))) {
+    throw contractError("API configuration backup list");
+  }
+  return value as ApiConfigBackupSummary[];
+}
+
+function guardApiConfigRestore(report: ApiConfigRestoreReport): ApiConfigRestoreReport {
+  const value = report as unknown;
+  if (!isRecord(value) || typeof value.backupDir !== "string" || typeof value.undoBackupDir !== "string" ||
+    !Array.isArray(value.filesRestored) || !value.filesRestored.every((name) => typeof name === "string") ||
+    typeof value.writeVerified !== "boolean" || typeof value.codexWasRunning !== "boolean") {
+    throw contractError("API configuration restore report");
+  }
+  return report;
+}
+
 function isModelId(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -1093,6 +1117,17 @@ export const managerApi = {
     return invoke<ApiConfigWriteReport>("api_config_write_local", { keyId }).then(
       guardApiConfigWrite,
     );
+  },
+  apiConfigBackups(): Promise<ApiConfigBackupSummary[]> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    return invoke<unknown>("api_config_backups").then(guardApiConfigBackups);
+  },
+  apiConfigRestore(backupDir: string): Promise<ApiConfigRestoreReport> {
+    if (!hasTauriRuntime()) return desktopRequired();
+    if (typeof backupDir !== "string" || !backupDir.trim()) {
+      return Promise.reject({ code: "provider_backup_invalid", message: "invalid backup directory" });
+    }
+    return invoke<ApiConfigRestoreReport>("api_config_restore", { backupDir }).then(guardApiConfigRestore);
   },
   apiConfigRestartCodex(): Promise<void> {
     if (!hasTauriRuntime()) return desktopRequired();

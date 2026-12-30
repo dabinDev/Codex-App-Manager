@@ -173,6 +173,27 @@
 .config-key-search .input::-webkit-search-cancel-button { display: none; }
 .config-key-search .iconbtn { position: absolute; inset-inline-end: 3px; top: 3px; width: 32px; height: 32px; }
 .config-key-filter select.input { flex: 0 1 132px; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.config-history-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding-block: 4px 8px;
+}
+.config-history-trigger { gap: 6px; }
+.config-history-sheet { min-width: min(640px, 92vw); }
+.config-history-list { max-height: min(52vh, 480px); }
+.config-history-row {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.config-history-row > div { display: grid; gap: 3px; min-width: 0; }
+.config-history-row small { color: var(--text-soft); overflow-wrap: anywhere; }
+.config-history-result { display: grid; gap: 8px; }
+@media (max-width: 560px) {
+  .config-history-row { align-items: stretch; flex-direction: column; }
+  .config-history-row .btn { align-self: stretch; }
+}
 .api-key-totals {
   display: flex;
   gap: 10px;

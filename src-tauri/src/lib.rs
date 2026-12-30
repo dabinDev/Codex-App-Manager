@@ -962,6 +962,8 @@ fn run_tauri_app() {
             commands::api_config_stop_opencodex,
             commands::api_config_import_ccs,
             commands::api_config_write_local,
+            commands::api_config_backups,
+            commands::api_config_restore,
             commands::api_config_restart_codex,
             commands::toolbox_alignment_scan,
             commands::toolbox_alignment_execute,

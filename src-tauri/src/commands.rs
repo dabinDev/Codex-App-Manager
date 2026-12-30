@@ -2452,6 +2452,53 @@ pub async fn api_config_write_local(
     Ok(report)
 }
 
+#[tauri::command]
+pub async fn api_config_backups(
+) -> Result<Vec<crate::app::codex_provider::ProviderBackupSummary>, CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::app::codex_provider::list_provider_backups)
+        .await
+        .map_err(|error| AppError::Internal(format!("Codex backup listing failed: {error}")))?
+        .map_err(provider_command_error)
+}
+
+#[tauri::command]
+pub async fn api_config_restore(
+    state: State<'_, ManagerState>,
+    backup_dir: String,
+) -> Result<crate::app::codex_provider::ProviderRestoreReport, CommandError> {
+    let _operation = begin_guard(&state, OperationKind::ProviderWrite)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = PROVIDER_COMMAND_LOCK.try_lock().map_err(|_| CommandError {
+            code: "provider_busy".into(),
+            message: "another Codex provider write is already running".into(),
+            retry_after_unix: None,
+        })?;
+        let permit = crate::app::codex_provider::begin_provider_write()
+            .map_err(provider_command_error)?;
+        crate::app::codex_provider::validate_provider_backup(&permit, &backup_dir)
+            .map_err(provider_command_error)?;
+        let was_running =
+            crate::app::codex_theme::stop_for_external_config_write().map_err(CommandError::from)?;
+        match crate::app::codex_provider::restore_provider_backup_with_permit(
+            permit,
+            &backup_dir,
+            was_running,
+        ) {
+            Ok(report) => Ok(report),
+            Err(error) if was_running => Err(CommandError {
+                code: format!("{}_codex_running", error.code()),
+                message: error.to_string(),
+                retry_after_unix: None,
+            }),
+            Err(error) => Err(provider_command_error(error)),
+        }
+    })
+    .await
+    .map_err(|error| {
+        AppError::Internal(format!("Codex configuration restore task failed: {error}"))
+    })?
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ApiConfigRestartPlan {
     Localized,

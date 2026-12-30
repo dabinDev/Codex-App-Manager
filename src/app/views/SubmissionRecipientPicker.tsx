@@ -4,6 +4,13 @@ import type { SubmissionDelivery, SubmissionEditor } from "../../services/submis
 import { getTitleHistory } from "../../services/submissionWarnings";
 import { useI18n } from "../i18n";
 import { PendingDeliveryNotice } from "./SubmissionHistory";
+import {
+  deleteSubmissionFilterPreset,
+  loadSubmissionFilterPresets,
+  saveSubmissionFilterPreset,
+  type SubmissionFilterPreset,
+  type SubmissionRecipientFilters,
+} from "../../services/submissionFilterPresets";
 import "./submissionRecipientPicker.css";
 
 type Editor = SubmissionEditor & { id: number };
@@ -21,7 +28,7 @@ interface Props {
 
 const pageSize = 40;
 const recipientLimit = 1000;
-const initialFilters = { search: "", platform: "", audience: "", category: "", intake: "", unsent: false, selected: false };
+const initialFilters: SubmissionRecipientFilters = { search: "", platform: "", audience: "", category: "", intake: "", unsent: false, selected: false };
 const normalize = (value: string) => value.trim().replace(/\s+/gu, " ").toLowerCase();
 const intakeOf = (editor: Editor) => editor.intakeMethod || "direct";
 const splitGenres = (value: string) => value.split(/[,，、;/；|]/u).map((part) => part.trim()).filter(Boolean);
@@ -37,7 +44,11 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
   const [approved, setApproved] = useState(() => new Set(confirmedContactIds));
   const [chosen, setChosen] = useState(() => new Set(selectedIds));
   const [pendingContact, setPendingContact] = useState<number | null>(null);
-  const [filters, setFilters] = useState(initialFilters);
+  const [filters, setFilters] = useState<SubmissionRecipientFilters>(initialFilters);
+  const [presets, setPresets] = useState<SubmissionFilterPreset[]>(() => loadSubmissionFilterPresets());
+  const [selectedPresetId, setSelectedPresetId] = useState("");
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetName, setPresetName] = useState("");
   const [page, setPage] = useState(1);
   const [sidePage, setSidePage] = useState(1);
   const [pane, setPane] = useState<"results" | "selected">("results");
@@ -95,7 +106,34 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
   useEffect(() => { if (resultsList.current) resultsList.current.scrollTop = 0; }, [shownPage, filters, reviewMode]);
   useEffect(() => { if (selectedList.current) selectedList.current.scrollTop = 0; }, [shownSide, sideTerm]);
   function filter<K extends keyof typeof filters>(key: K, value: typeof filters[K]) {
-    setFilters((old) => ({ ...old, [key]: value })); setPage(1); setPendingContact(null); setNotice("");
+    setFilters((old) => ({ ...old, [key]: value })); setSelectedPresetId(""); setPage(1); setPendingContact(null); setNotice("");
+  }
+  function applyPreset(preset: SubmissionFilterPreset) {
+    setFilters({ ...preset.filters, unsent: title.trim() ? preset.filters.unsent : false });
+    setPage(1);
+    setPendingContact(null);
+    setNotice(t(`已套用筛选「${preset.name}」，收件人名单保持不变。`, `Applied “${preset.name}”. Recipient selection was not changed.`));
+  }
+  function savePreset() {
+    const name = presetName.trim();
+    const result = saveSubmissionFilterPreset(name, filters);
+    if (!result.ok) {
+      setNotice(result.error === "storage" ? t("无法保存筛选，请检查浏览器存储空间。", "Could not save the filter. Check browser storage.") : t("请输入筛选名称。", "Enter a filter name."));
+      return;
+    }
+    const nextPresets = loadSubmissionFilterPresets();
+    setPresets(nextPresets);
+    setSelectedPresetId(nextPresets.find((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.id ?? "");
+    setSavingPreset(false);
+    setPresetName("");
+    setNotice(t(`已保存筛选「${name}」。`, `Saved filter “${name}”.`));
+  }
+  function removePreset(id: string) {
+    if (!deleteSubmissionFilterPreset(id)) return;
+    const nextPresets = loadSubmissionFilterPresets();
+    setPresets(nextPresets);
+    if (selectedPresetId === id) setSelectedPresetId("");
+    setNotice(t("已删除筛选预设。", "Filter preset deleted."));
   }
   function remove(id: number) {
     setUndo(null);
@@ -173,8 +211,25 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
           <label><input type="checkbox" disabled={!title.trim()} checked={filters.unsent} onChange={(e) => filter("unsent", e.target.checked)} />
             {t("本稿近 30 天未投", "No submission of this title in 30 days")}</label>
           <label><input type="checkbox" checked={filters.selected} onChange={(e) => filter("selected", e.target.checked)} />{t("只看已选", "Selected only")}</label>
+          <div className="sub-picker-presets" role="group" aria-label={t("常用筛选", "Saved filters")}>
+            <select aria-label={t("常用筛选", "Saved filters")} value={selectedPresetId} onChange={(e) => {
+              setSelectedPresetId(e.target.value);
+              const preset = presets.find((item) => item.id === e.target.value);
+              if (preset) applyPreset(preset);
+            }}>
+              <option value="">{t("常用筛选", "Saved filters")}</option>
+              {presets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
+            </select>
+            {presets.length > 0 && <button type="button" className="linkbtn" disabled={!selectedPresetId}
+              onClick={() => { if (selectedPresetId) removePreset(selectedPresetId); }}>{t("删除预设", "Delete preset")}</button>}
+            <button type="button" className="linkbtn" onClick={() => { setSavingPreset((open) => !open); setPresetName(""); }}>{t("保存筛选", "Save filter")}</button>
+            {savingPreset && <span className="sub-picker-preset-save">
+              <input aria-label={t("筛选名称", "Filter name")} value={presetName} maxLength={40} placeholder={t("例如：女频悬疑", "e.g. Female mystery")} onChange={(e) => setPresetName(e.target.value)} />
+              <button type="button" className="mini-action" onClick={savePreset}>{t("保存", "Save")}</button>
+            </span>}
+          </div>
           {Object.values(filters).some(Boolean) && <button type="button" className="linkbtn" onClick={() => {
-            setFilters(initialFilters); setPage(1); setPendingContact(null); setNotice(""); search.current?.focus();
+            setFilters(initialFilters); setSelectedPresetId(""); setPage(1); setPendingContact(null); setNotice(""); search.current?.focus();
           }}>{t("清除筛选", "Clear filters")}</button>}
         </div>
       </div>}

@@ -13,9 +13,10 @@ import { Icon } from "../../icons";
 import { useI18n, type TKey } from "../../i18n";
 import { currentPlatform } from "../../platform";
 import { apiConfigErrorText, apiConfigWarningText } from "./errors";
-import { isGptModel, ModelImportSheet, supportsModelImport } from "./ModelImportSheet";
+import { isCodexTextModel, ModelImportSheet, supportsModelImport } from "./ModelImportSheet";
 import { ConfigInspectionSheet } from "./ConfigInspectionSheet";
 import { DestinationIcon } from "./DestinationIcon";
+import { ConfigHistorySheet } from "./ConfigHistorySheet";
 
 const PAGE_SIZE = 20;
 const NO_MODELS: Record<number, string[]> = {};
@@ -95,6 +96,7 @@ export function ApiKeyList({
   const [writeReport, setWriteReport] = useState<ApiConfigWriteReport | null>(null);
   const [modelImportKey, setModelImportKey] = useState<ApiConfigKey | null>(null);
   const [inspectionKey, setInspectionKey] = useState<ApiConfigKey | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [codexDiscovery, setCodexDiscovery] = useState<CodexDiscovery | null>(null);
   const discoveryInFlight = useRef<Promise<void> | null>(null);
   const destinationId = useId();
@@ -192,7 +194,7 @@ export function ApiKeyList({
               ...current,
               models: {
                 ...current.models,
-                [key.id]: models.filter(isGptModel),
+                [key.id]: models.filter(isCodexTextModel),
               },
             }));
           }
@@ -466,6 +468,13 @@ export function ApiKeyList({
             </div>
           </div>
         )}
+        {destination === "codex" ? (
+          <div className="config-history-toolbar">
+            <button type="button" className="btn ghost config-history-trigger" onClick={() => setHistoryOpen(true)}>
+              <Icon name="archive" />{t("config.history")}
+            </button>
+          </div>
+        ) : null}
         {codexLoading ? (
           <div className="api-model-state" role="status">
             <Icon name="loader" />
@@ -591,6 +600,15 @@ export function ApiKeyList({
             }
           }}
         />
+      ) : null}
+      {historyOpen && destination === "codex" ? (
+        <ConfigHistorySheet onClose={() => setHistoryOpen(false)} onRestored={() => {
+          setWriteReport(null);
+          void managerApi.apiConfigKeys().then(onKeysChange).catch((cause) => {
+            onKeysChange({ ...keys, stale: true });
+            setActionError(errorCode(cause) ?? "orange_network");
+          });
+        }} />
       ) : null}
     </section>
   );

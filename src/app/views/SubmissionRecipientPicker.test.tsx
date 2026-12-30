@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { I18nProvider } from "../i18n";
 import type { SubmissionDelivery, SubmissionEditor } from "../../services/submission";
+import { saveSubmissionFilterPreset } from "../../services/submissionFilterPresets";
 import { SubmissionRecipientPicker } from "./SubmissionRecipientPicker";
 
 const makeEditor = (id: number, fields: Partial<SubmissionEditor> = {}): SubmissionEditor => ({
@@ -115,6 +116,55 @@ it("opens the directory when there are no local editors", async () => {
   const fx = open({editors:[]});
   await userEvent.click(screen.getByRole("button",{name:"打开编辑名录"}));
   expect(fx.onManage).toHaveBeenCalledOnce();
+});
+
+it("saves and reapplies named filters without carrying the old recipient selection", async () => {
+  const user = userEvent.setup();
+  open({ selectedIds: [4] });
+  await user.selectOptions(screen.getByLabelText("平台"), "星河");
+  await user.selectOptions(screen.getByRole("combobox", { name: /题材/ }), "奇幻");
+  await user.click(screen.getByRole("button", { name: "保存筛选" }));
+  await user.type(screen.getByRole("textbox", { name: "筛选名称" }), "常用奇幻");
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  expect(screen.getByText("已保存筛选「常用奇幻」。")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "清除筛选" }));
+  const presetSelect = screen.getByRole("combobox", { name: "常用筛选" }) as HTMLSelectElement;
+  await user.selectOptions(presetSelect, presetSelect.options[1].value);
+  expect(screen.getByText("已套用筛选「常用奇幻」，收件人名单保持不变。")).toBeVisible();
+  expect(screen.getByText("匹配编辑 · 2")).toBeVisible();
+  expect(screen.getByRole("button", { name: "确认收件人 (1)" })).toBeEnabled();
+  expect(presetSelect.value).toMatch(/^preset-/);
+  await user.selectOptions(screen.getByLabelText("平台"), "晨光");
+  expect(presetSelect).toHaveValue("");
+});
+
+it("does not delete a saved filter while the placeholder is selected", async () => {
+  localStorage.removeItem("cam.submission.filter-presets");
+  const user = userEvent.setup();
+  open();
+  await user.click(screen.getByRole("button", { name: "保存筛选" }));
+  await user.type(screen.getByRole("textbox", { name: "筛选名称" }), "保留预设");
+  await user.click(screen.getByRole("button", { name: "保存" }));
+  const presetSelect = screen.getByRole("combobox", { name: "常用筛选" }) as HTMLSelectElement;
+  const deleteButton = screen.getByRole("button", { name: "删除预设" });
+  await user.selectOptions(presetSelect, "");
+  expect(deleteButton).toBeDisabled();
+  expect(presetSelect).toHaveValue("");
+  expect(screen.getByRole("option", { name: "保留预设" })).toBeInTheDocument();
+});
+
+it("drops the title-dependent unsent filter when applying it to an untitled draft", async () => {
+  localStorage.removeItem("cam.submission.filter-presets");
+  saveSubmissionFilterPreset("近 30 天未投", {
+    search: "", platform: "", audience: "", category: "", intake: "", unsent: true, selected: false,
+  });
+  const user = userEvent.setup();
+  open({ title: "" });
+  const presetSelect = screen.getByRole("combobox", { name: "常用筛选" }) as HTMLSelectElement;
+  await user.selectOptions(presetSelect, presetSelect.options[1].value);
+  const unsent = screen.getByRole("checkbox", { name: "本稿近 30 天未投" });
+  expect(unsent).not.toBeChecked();
+  expect(unsent).toBeDisabled();
 });
 
 it("isolates restricted editors outside the current filters and restores those filters after review", async () => {

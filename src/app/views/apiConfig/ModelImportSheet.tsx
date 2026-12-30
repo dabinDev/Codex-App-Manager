@@ -37,6 +37,21 @@ export function isGptModel(model: string) {
   return model.toLowerCase().startsWith("gpt-");
 }
 
+// Codex writes the text-model catalog. Image, video, audio and other
+// specialized GPT endpoints may share the GPT prefix, but they cannot be
+// selected as a Codex chat model and should never appear in its picker.
+export function isCodexTextModel(model: string) {
+  if (!isGptModel(model)) return false;
+  const tokens = model.toLowerCase().split(/[-_.:/+]+/u);
+  return !tokens.some((token) => [
+    "image", "images", "imagine", "video", "audio", "realtime", "live",
+    "tts", "stt", "speech", "transcribe", "transcription", "whisper",
+    "music", "embed", "embedding", "embeddings", "reranker", "rerank",
+    "moderation", "reserve", "search", "auto", "review", "computer",
+    "deepresearch", "research", "previewonly", "nativeaudio",
+  ].includes(token));
+}
+
 function WorkBuddyReview({ apiKey, models, onEdit, onReload, onClose }: {
   apiKey: ApiConfigKey;
   models: string[];
@@ -172,8 +187,8 @@ export function ModelImportSheet({
       .then((items) => {
         if (cancelled) return;
         const available = destination === "codex" ? {
-          models: items.models.filter(isGptModel),
-          recommended: items.recommended.filter(isGptModel),
+          models: items.models.filter(isCodexTextModel),
+          recommended: items.recommended.filter(isCodexTextModel),
         } : items;
         setCatalog(available);
         setSelected(new Set(available.recommended));

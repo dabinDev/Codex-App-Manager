@@ -6,7 +6,7 @@ import { managerApi } from "../../../services/managerApi";
 import type { ApiConfigKey } from "../../../shared/types";
 import { I18nProvider } from "../../i18n";
 import { ThemeProvider } from "../../theme";
-import { ModelImportSheet } from "./ModelImportSheet";
+import { isCodexTextModel, ModelImportSheet } from "./ModelImportSheet";
 
 vi.mock("../../../services/managerApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../services/managerApi")>();
@@ -49,6 +49,32 @@ describe("ModelImportSheet", () => {
     api.apiConfigTraeCodeModels.mockReset().mockResolvedValue({
       models: ["grok-4", "grok-3"], recommended: ["grok-4"],
     });
+  });
+
+  it.each([
+    ["gpt-6.3-astra", true],
+    ["gpt-5.5", true],
+    ["gpt-image-2", false],
+    ["gpt-6-video", false],
+    ["gpt-4o-realtime-preview", false],
+    ["gpt-4o", true],
+    ["claude-sonnet-4", false],
+  ] as const)("classifies Codex text models explicitly (%s)", (model, expected) => {
+    expect(isCodexTextModel(model)).toBe(expected);
+  });
+
+  it("does not offer GPT image or video endpoints in the Codex picker", async () => {
+    api.apiConfigModels.mockResolvedValue({
+      models: ["gpt-6.3-astra", "gpt-image-2", "gpt-6-video", "gpt-5.5"],
+      recommended: ["gpt-6.3-astra", "gpt-image-2", "gpt-6-video"],
+    });
+    render(<ThemeProvider><I18nProvider>
+      <ModelImportSheet destination="codex" apiKey={GPT_KEY} onClose={vi.fn()} onCodexReport={vi.fn()} />
+    </I18nProvider></ThemeProvider>);
+    expect(await screen.findByRole("checkbox", { name: "gpt-6.3-astra" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "gpt-5.5" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "gpt-image-2" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "gpt-6-video" })).toBeNull();
   });
 
   it("preselects each provider's recommended TraeCode models and can return to those choices", async () => {
