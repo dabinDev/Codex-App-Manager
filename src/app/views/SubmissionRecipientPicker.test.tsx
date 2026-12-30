@@ -228,3 +228,12 @@ it("clears the entire selection while filtered and requires fresh permission whe
   expect(fx.onCancel).toHaveBeenCalledOnce();
   expect(fx.onConfirm).not.toHaveBeenCalled();
 });
+
+it("shows bulk removal when only the selected-only filter is active", async () => {
+  const user = userEvent.setup();
+  open({ selectedIds: [1, 2] });
+
+  await user.click(screen.getByRole("checkbox", { name: "只看已选" }));
+
+  expect(screen.getByRole("button", { name: "移除匹配的已选编辑 (2)" })).toBeVisible();
+});

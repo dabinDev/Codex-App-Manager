@@ -29,47 +29,7 @@ pub struct DesktopModelCatalog {
 impl DesktopProvider {
     pub fn from_group(platform: &str, name: &str) -> Self {
         let name = name.trim().to_ascii_lowercase();
-        if [
-            "视频",
-            "視頻",
-            "視訊",
-            "影片",
-            "video",
-            "sora",
-            "veo",
-            "seedance",
-            "minimax-h3",
-        ]
-        .iter()
-        .any(|s| name.contains(s))
-        {
-            return Self::Media;
-        }
-        // A group with image capability may also carry chat models. Filter the
-        // actual IDs unless this is a dedicated media destination.
-        if matches!(
-            name.as_str(),
-            "生图"
-                | "生圖"
-                | "绘图"
-                | "音频"
-                | "语音"
-                | "image"
-                | "audio"
-                | "gpt-image"
-                | "nano-banana"
-        ) || [
-            "图片专用",
-            "生图专用",
-            "音频专用",
-            "image only",
-            "image-only",
-            "audio only",
-            "audio-only",
-        ]
-        .iter()
-        .any(|s| name.contains(s))
-        {
+        if is_dedicated_media_group(&name) {
             return Self::Media;
         }
         match platform.trim().to_ascii_lowercase().as_str() {
@@ -128,6 +88,29 @@ impl DesktopProvider {
             recommended,
         }
     }
+}
+
+fn is_dedicated_media_group(name: &str) -> bool {
+    if matches!(
+        name,
+        "生图" | "生圖" | "绘图" | "音频" | "语音" | "image" | "audio" | "nano-banana"
+    ) {
+        return true;
+    }
+    [
+        "视频", "視頻", "視訊", "影片", "video", "sora", "veo", "seedance", "minimax-h3",
+        "图片模型", "图片专用", "生图模型", "生图专用", "绘图模型", "绘图专用",
+        "音频模型", "音频专用", "语音模型", "语音专用", "image only", "image-only",
+        "audio only", "audio-only",
+    ]
+    .iter()
+    .any(|marker| name.contains(marker))
+        || name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|parts| parts == ["gpt", "image"])
+        || name.contains("gpt-image")
 }
 
 // Gateway listings do not carry release dates. Compare numeric versions first,
@@ -448,6 +431,9 @@ mod tests {
             ("openai", "GPT 视频"),
             ("grok", "X Video"),
             ("openai", "gpt-image"),
+            ("openai", "GPT Image"),
+            ("openai", "gpt-image-2"),
+            ("openai", "图片模型"),
             ("gemini", "Veo 生图"),
             ("openai", "SORA"),
         ] {

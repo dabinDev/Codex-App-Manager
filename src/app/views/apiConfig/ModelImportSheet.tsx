@@ -24,9 +24,17 @@ const MODEL_TITLES = {
   workbuddy: "config.modelsTitleWorkBuddy",
 } as const;
 
+function isMediaGroupName(groupName: string): boolean {
+  const name = groupName.trim().toLowerCase();
+  if (["生图", "生圖", "绘图", "音频", "语音", "image", "audio", "nano-banana"].includes(name)) return true;
+  if (/(?:视频|視頻|影片|視訊|video|sora|veo|seedance|minimax-h3)/i.test(name)) return true;
+  if (/(?:图片模型|图片专用|生图模型|生图专用|绘图模型|绘图专用|音频模型|音频专用|语音模型|语音专用|image[- ]only|audio[- ]only)/i.test(name)) return true;
+  return /gpt[-\s]+image(?:[-\s]|$)/i.test(name);
+}
+
 export function supportsModelImport(key: ApiConfigKey, destination: ApiConfigDestination): boolean {
   const { desktopProvider, groupName } = key;
-  if (desktopProvider === "media" || /视频|視頻|影片|視訊|video/i.test(groupName)) return false;
+  if (desktopProvider === "media" || isMediaGroupName(groupName)) return false;
   if (destination === "workbuddy") return true;
   if (destination === "traecode") return desktopProvider !== "other";
   // Older clients did not tag providers. Only identify an explicit GPT group on those lists.

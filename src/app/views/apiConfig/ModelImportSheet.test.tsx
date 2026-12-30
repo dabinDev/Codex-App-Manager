@@ -6,7 +6,7 @@ import { managerApi } from "../../../services/managerApi";
 import type { ApiConfigKey } from "../../../shared/types";
 import { I18nProvider } from "../../i18n";
 import { ThemeProvider } from "../../theme";
-import { isCodexTextModel, ModelImportSheet } from "./ModelImportSheet";
+import { isCodexTextModel, ModelImportSheet, supportsModelImport } from "./ModelImportSheet";
 
 vi.mock("../../../services/managerApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../services/managerApi")>();
@@ -61,6 +61,20 @@ describe("ModelImportSheet", () => {
     ["claude-sonnet-4", false],
   ] as const)("classifies Codex text models explicitly (%s)", (model, expected) => {
     expect(isCodexTextModel(model)).toBe(expected);
+  });
+
+  it.each(["GPT Image", "gpt-image-2", "图片模型", "生图专用", "生图", "image", "nano-banana", "audio-only"])(
+    "blocks dedicated media groups from %s imports",
+    (groupName) => {
+      const key = { ...KEY, groupName, desktopProvider: undefined };
+      expect(supportsModelImport(key, "traecode")).toBe(false);
+      expect(supportsModelImport(key, "workbuddy")).toBe(false);
+    },
+  );
+
+  it.each(["GPT Text + Image", "GPT + Image"])("keeps mixed text and image groups available", (groupName) => {
+    const key = { ...GPT_KEY, groupName };
+    expect(supportsModelImport(key, "traecode")).toBe(true);
   });
 
   it("does not offer GPT image or video endpoints in the Codex picker", async () => {

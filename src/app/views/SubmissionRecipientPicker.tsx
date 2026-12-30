@@ -95,7 +95,7 @@ export function SubmissionRecipientPicker({ editors, deliveries, title, genre = 
     !deliveryFor(editor)?.pending.length;
   const batchEligible = matches.filter(canBulkAdd);
   const matchedSelection = matches.filter(({ editor }) => chosen.has(editor.id)).map(({ editor }) => editor.id);
-  const hasSearchCriteria = !!(filters.search.trim() || filters.platform || filters.audience || filters.category || filters.intake || filters.unsent);
+  const hasSearchCriteria = !!(filters.search.trim() || filters.platform || filters.audience || filters.category || filters.intake || filters.unsent || filters.selected);
   const advancedFilterCount = [filters.platform, filters.audience, filters.category, filters.intake, filters.unsent, filters.selected].filter(Boolean).length;
   const maxPage = Math.max(1, Math.ceil(matches.length / pageSize));
   const shownPage = Math.min(page, maxPage);
